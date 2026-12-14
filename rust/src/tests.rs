@@ -100,9 +100,11 @@ fn switches() {
     let h = g.units[1].hp;
     g.step(d, 0.04, false);
     assert_eq!(h, g.units[1].hp);
+    assert!(!g.cues.iter().any(|c| c.vehicle(0).is_some()));
     g.order(d, 0, Order::Toggle(g.units[0].id, 0));
     g.step(d, 0.04, false);
     assert!(g.units[1].hp < h);
+    assert!(!g.cues.is_empty() && g.cues.iter().all(|c| c.valid()));
 }
 #[test]
 #[ignore]
@@ -139,4 +141,25 @@ fn network() {
         panic!()
     };
     assert_eq!(client.units[0].a, 720.);
+}
+
+#[test]
+fn wreck_visibility_and_lifetime() {
+    use crate::fx::{self, Cue};
+    let mut g = game();
+    g.units.retain(|v| v.k() == 2);
+    g.units[1].hp = 0.;
+    let mut cue = Cue::new(data(), &g.units[0], &g.units[1], 0, 15., false, false);
+    assert!(!cue.for_player(0));
+    assert!(cue.vehicle(0).is_none());
+    assert!(cue.for_player(1));
+    assert!(!cue.vehicle(1).unwrap().4);
+    for _ in 0..fx::LIMIT + 2 {
+        fx::record(&mut g.cues, cue.clone());
+    }
+    assert_eq!(g.cues.len(), fx::LIMIT);
+    fx::advance(&mut g.cues, 0.4);
+    assert!(g.cues[0].vehicle(1).unwrap().4);
+    fx::advance(&mut g.cues, 6.6);
+    assert!(g.cues.is_empty());
 }

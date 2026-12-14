@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod data;
+mod fx;
 mod game;
 mod net;
 mod render;
@@ -232,6 +233,9 @@ impl State {
                     }
                 }
             }
+            if self.side == 1 && g.winner.is_none() {
+                fx::advance(&mut g.cues, dt.min(0.1));
+            }
             self.selected.retain(|id| {
                 g.units
                     .iter()
@@ -253,8 +257,11 @@ fn main() {
             ..default()
         }))
         .add_plugins(EguiPlugin)
-        .add_systems(Startup, render::setup)
-        .add_systems(Update, (control, render::draw).chain())
+        .add_systems(Startup, (render::setup, fx::setup))
+        .add_systems(
+            Update,
+            (control, render::draw, render::grass, fx::draw).chain(),
+        )
         .run();
 }
 fn control(
@@ -331,6 +338,7 @@ fn control(
         }
         if s.frame == 45 {
             s.edit = false;
+            s.decks.decks[0][s.decks.active[0]] = presets()[0].clone();
             s.start(&d, 3, presets()[0].clone());
             s.eye = Eye::overview();
             s.shop = true;
@@ -357,7 +365,41 @@ fn control(
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk("units.png"));
         }
-        if s.frame >= 165 {
+        // Deterministic short encounter for checking particles, independent of frame rate.
+        if s.frame == 145 {
+            s.paused = true;
+            s.eye = Eye {
+                x: 128.,
+                y: 900.,
+                dist: 59.,
+                pitch: 0.31,
+                yaw: 0.28,
+            };
+            let g = s.game.as_mut().unwrap();
+            g.units.retain(|v| v.k() == 2);
+            for u in &mut g.units {
+                u.x = if u.side == 0 { 108. } else { 148. };
+                u.y = 900.;
+                u.stop();
+                u.cool = [0.; 3];
+                if u.side == 1 {
+                    u.hp = 1.;
+                }
+            }
+            g.step(&d, 0.016, false);
+            assert!(g.cues.iter().any(|c| c.wreck));
+        }
+        if s.frame > 145 {
+            fx::advance(&mut s.game.as_mut().unwrap().cues, 1. / 60.);
+        }
+        for (frame, name) in [(148, "tracer.png"), (162, "burst.png"), (238, "smoke.png")] {
+            if s.frame == frame {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(name));
+            }
+        }
+        if s.frame >= 260 {
             exit.send(AppExit::Success);
         }
     }

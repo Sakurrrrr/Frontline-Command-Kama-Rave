@@ -33,8 +33,6 @@ pub struct Unit {
     pub focus: u32,
     pub off: u8,
     pub cool: [f32; 3],
-    pub hit: u32,
-    pub flash: f32,
 }
 impl Unit {
     pub fn k(&self) -> usize {
@@ -85,6 +83,7 @@ pub struct Game {
     pub time: f32,
     pub elimination: bool,
     pub winner: Option<usize>,
+    pub cues: Vec<crate::fx::Cue>,
     seq: u32,
     think: f32,
     turn: usize,
@@ -140,6 +139,7 @@ impl Game {
             time,
             elimination,
             winner: None,
+            cues: Vec::new(),
             seq: 0,
             think: 0.,
             turn: 0,
@@ -202,8 +202,6 @@ impl Game {
             focus: 0,
             off: 0,
             cool: [0.; 3],
-            hit: 0,
-            flash: 0.,
         };
         u.hp = u.card(d).hp;
         if u.k() == 1 {
@@ -246,6 +244,7 @@ impl Game {
         let mut g = self.clone();
         g.units.retain(|v| self.visible(d, s, v));
         g.decks[1 - s].clear();
+        g.cues.retain_mut(|cue| cue.for_player(s));
         for u in &mut g.units {
             if u.side != s {
                 u.stop();
@@ -421,6 +420,7 @@ impl Game {
             return;
         }
         self.time -= dt;
+        crate::fx::advance(&mut self.cues, dt);
         self.think -= dt;
         if bot && self.think <= 0. {
             self.think = 3.;
@@ -439,7 +439,7 @@ impl Game {
             if u.passenger != 0 || u.hp <= 0. {
                 continue;
             }
-            u.flash -= dt;
+
             if u.board != 0 {
                 if let Some(bus) = self.units.iter().find(|v| {
                     v.id == u.board && v.hp > 0. && !self.units.iter().any(|p| p.passenger == v.id)
@@ -533,8 +533,7 @@ impl Game {
                     .map(|(k, _)| k);
                 if let Some(k) = target {
                     let t = &mut self.units[k];
-                    u.hit = t.id;
-                    u.flash = 0.16;
+
                     u.cool[j] = w.delay;
                     u.yaw = (t.y - u.y).atan2(t.x - u.x);
                     if repair {
@@ -544,6 +543,8 @@ impl Game {
                             * (1. - t.card(d).armor * 0.01)
                             * if t.house.is_some() { 0.5 } else { 1. };
                     }
+                    let cue = crate::fx::Cue::new(d, &u, t, j, w.power, seen[i], seen[k]);
+                    crate::fx::record(&mut self.cues, cue);
                 }
             }
             self.units[i] = u;

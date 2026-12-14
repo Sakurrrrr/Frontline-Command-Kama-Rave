@@ -32,7 +32,7 @@ fn head(ui: &mut Ui, t: &str) {
     ui.label(Text::new(t).size(12.).strong().color(MINT));
 }
 fn title(ui: &mut Ui) {
-    head(ui, "F C    /    0 2       •       K A M A   R A V E");
+    head(ui, "F C    /    0 3       •       K A M A   R A V E");
     ui.label(
         Text::new("FRONTLINE COMMAND")
             .size(28.)
@@ -580,14 +580,7 @@ pub fn battle(
                 }
             }
         }
-        if u.flash > 0. {
-            if let Some(v) = visible.iter().find(|v| v.id == u.hit) {
-                if let Some(t) = label(v) {
-                    painter.line_segment([p, t], (1.4, if u.k() == 4 { MINT } else { GOLD }));
-                    painter.circle_filled(t, 4., GOLD);
-                }
-            }
-        }
+
         if !keys.pressed(KeyH) {
             let close = s.eye.dist < 430. || selected && picked.len() == 1;
             let w = if close { 148. } else { 49. };

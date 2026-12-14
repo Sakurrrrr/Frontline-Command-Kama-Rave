@@ -13,6 +13,8 @@ pub struct Art {
     models: Vec<Shape>,
     cache: HashMap<usize, Handle<Mesh>>,
     paint: Handle<StandardMaterial>,
+    livery: Handle<StandardMaterial>,
+    burned: Handle<StandardMaterial>,
     tree: Vec<Handle<Mesh>>,
     trees: Vec<Instance>,
     shadow: Handle<Mesh>,
@@ -64,6 +66,15 @@ pub fn setup(
 ) {
     let (d, g) = Data::load();
     let use_gpu = RenderAssetUsages::RENDER_WORLD;
+    commands.insert_resource(Meadow {
+        pixels: g
+            .pixels
+            .chunks_exact(4)
+            .map(|p| [p[2], p[1], p[0]])
+            .collect(),
+        cell: None,
+        mesh: None,
+    });
     let tex = images.add(Image::new(
         Extent3d {
             width: 3600,
@@ -205,7 +216,60 @@ pub fn setup(
         cull_mode: None,
         ..default()
     });
+    let mut pattern = Vec::with_capacity(256 * 256 * 4);
+    for j in 0..256 {
+        for i in 0..256 {
+            let x = i as f32 / 256.;
+            let y = j as f32 / 256.;
+            let mut f = 0.;
+            for (n, weight) in [(5., 0.54), (12., 0.26), (24., 0.14), (55., 0.06)] {
+                let sample = |a: f32, b: f32| crate::fx::noise((a + 2.) * n, (b + 2.) * n);
+                f += weight
+                    * ((sample(x, y) * (1. - x) + sample(x - 1., y) * x) * (1. - y)
+                        + (sample(x, y - 1.) * (1. - x) + sample(x - 1., y - 1.) * x) * y);
+            }
+            let base = if f < 0.42 {
+                159.
+            } else if f < 0.565 {
+                211.
+            } else {
+                241.
+            };
+            let tone = (base + crate::fx::hash(j * 256 + i) * 12.) as u8;
+            pattern.extend([tone, tone, tone, 255]);
+        }
+    }
+    let mut fabric = Image::new(
+        Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pattern,
+        TextureFormat::Rgba8UnormSrgb,
+        use_gpu,
+    );
+    fabric.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    let livery = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(fabric)),
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let burned = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.39, 0.31, 0.26),
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
     commands.insert_resource(Art {
+        burned,
+        livery,
         models: g.models,
         cache: default(),
         paint,
@@ -226,6 +290,28 @@ pub fn setup(
         bevy::core_pipeline::tonemapping::Tonemapping::None,
         Msaa::Off,
     ));
+}
+impl Art {
+    fn model(&mut self, model: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+        if !self.cache.contains_key(&model) {
+            let shape = &self.models[model];
+            let mut v = vec![];
+            let mut c = vec![];
+            add_shape(shape, &mut v, &mut c, Vec3::ZERO, 1.);
+            let uv: Vec<[f32; 2]> = v
+                .iter()
+                .map(|p| [(p[0] + p[1] * 0.55) / 17., (p[2] + p[1] * 0.82) / 17.])
+                .collect();
+            for rgb in &mut c {
+                for channel in &mut rgb[..3] {
+                    *channel *= 1.44;
+                }
+            }
+            let h = meshes.add(geometry(v, c).with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv));
+            self.cache.insert(model, h);
+        }
+        self.cache[&model].clone()
+    }
 }
 pub fn draw(
     clock: Res<Time>,
@@ -298,6 +384,36 @@ pub fn draw(
         s.game.as_ref()
     };
     if let Some(game) = active {
+        for cue in &game.cues {
+            let Some((id, model, yaw, p, burned)) = cue.vehicle(s.side) else {
+                continue;
+            };
+            let index = if burned { -2 } else { -1 };
+            needed.insert((id, index));
+            if existing.contains_key(&(id, index)) {
+                continue;
+            }
+            {
+                let mesh = art.model(9 + model, &mut meshes);
+                let mat = if burned {
+                    art.burned.clone()
+                } else {
+                    art.livery.clone()
+                };
+                let tr = Transform::from_xyz(p.x, d.height(p.x, p.z), p.z)
+                    .with_scale(Vec3::splat(SCALE[model % 24 / 3]))
+                    .with_rotation(
+                        Quat::from_rotation_y(-yaw)
+                            * Quat::from_rotation_x(if burned { 0.12 } else { 0. }),
+                    );
+                commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat),
+                    tr,
+                    Part(id, index),
+                ));
+            }
+        }
         for u in &game.units {
             if u.passenger != 0 || u.house.is_some() || !game.visible(&d, s.side, u) {
                 continue;
@@ -316,11 +432,7 @@ pub fn draw(
                 let (m, mat) = if model == usize::MAX {
                     (art.shadow.clone(), art.shade.clone())
                 } else {
-                    if !art.cache.contains_key(&model) {
-                        let h = meshes.add(shape_mesh(&art.models[model]));
-                        art.cache.insert(model, h);
-                    }
-                    (art.cache[&model].clone(), art.paint.clone())
+                    (art.model(model, &mut meshes), art.livery.clone())
                 };
                 commands.spawn((Mesh3d(m), MeshMaterial3d(mat), tr, Part(u.id, index)));
             };
@@ -361,6 +473,11 @@ pub fn draw(
                         - d.height(p.x - delta.x, p.z - delta.z))
                         / 8.;
                     body.rotation *= Quat::from_rotation_z(slope.atan());
+                    let across = rot * Vec3::Z * 2.;
+                    let roll = (d.height(p.x + across.x, p.z + across.z)
+                        - d.height(p.x - across.x, p.z - across.z))
+                        / 4.;
+                    body.rotation *= Quat::from_rotation_x(-roll.atan());
                 }
                 part(0, 9 + u.model, body);
                 part(1, usize::MAX, shade(point, 12. * scale, 6. * scale));
@@ -385,5 +502,77 @@ pub fn draw(
         if !needed.contains(&key) {
             commands.entity(e).despawn();
         }
+    }
+}
+
+#[derive(Resource)]
+pub struct Meadow {
+    pixels: Vec<[u8; 3]>,
+    cell: Option<(i32, i32)>,
+    mesh: Option<(Entity, Handle<Mesh>)>,
+}
+// Only rebuild the near grass patch when crossing a cell or switching quality.
+pub fn grass(
+    mut commands: Commands,
+    mut grass: ResMut<Meadow>,
+    d: Res<Data>,
+    s: Res<State>,
+    art: Res<Art>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let cell = if s.eye.dist < 175. && !s.low {
+        Some((
+            (s.eye.x / 24.).round() as i32,
+            (s.eye.y / 24.).round() as i32,
+        ))
+    } else {
+        None
+    };
+    if grass.cell == cell {
+        return;
+    }
+    grass.cell = cell;
+    if let Some((entity, _)) = grass.mesh.take() {
+        commands.entity(entity).despawn();
+    }
+    let Some((i, j)) = cell else {
+        return;
+    };
+    let mut v = vec![];
+    let mut c = vec![];
+    for y in (j * 24 - 90).max(0)..(j * 24 + 90).min(1800) {
+        for x in (i * 24 - 90).max(0)..(i * 24 + 90).min(3600) {
+            let id = (y * 3600 + x) as u32;
+            let [r, g, b] = grass.pixels[id as usize];
+            if b >= g || r > g.saturating_add(12) || g < 65 || crate::fx::hash(id) < 0.48 {
+                continue;
+            }
+            let a = x as f32 + crate::fx::hash(id + 234);
+            let z = y as f32 + crate::fx::hash(id + 654);
+            let h = d.height(a, z) - 0.055;
+            let hue = g as f32 / 160.;
+            for k in 0..3 {
+                let f = crate::fx::hash(id * 4 + k);
+                let w = 0.045 + f * 0.04;
+                let height = 0.19 + 0.38 * f;
+                let (sn, cs) = (f * 6.28).sin_cos();
+                let px = a + cs * 0.16;
+                let pz = z + sn * 0.16;
+                v.extend([
+                    [px - w * sn, h, pz + w * cs],
+                    [px + w * sn, h, pz - w * cs],
+                    [px + cs * 0.15 + 0.075, h + height, pz + sn * 0.14],
+                ]);
+                let base = [0.046 * hue, 0.058 * hue, 0.012, 1.];
+                c.extend([base, base, [0.25 * hue, 0.29 * hue, 0.057, 1.]]);
+            }
+        }
+    }
+    if !v.is_empty() {
+        let mesh = meshes.add(geometry(v, c));
+        let e = commands
+            .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(art.paint.clone())))
+            .id();
+        grass.mesh = Some((e, mesh));
     }
 }

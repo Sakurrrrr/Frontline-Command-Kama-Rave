@@ -21,6 +21,7 @@ pub struct Link {
     rx: Mutex<Receiver<Result<Message, String>>>,
 }
 const PORT: u16 = 38471;
+const PROTOCOL: u32 = 0x03000000;
 fn packet(t: &mut TcpStream, m: &Message) -> io::Result<()> {
     let b = bincode::options()
         .serialize(m)
@@ -73,15 +74,15 @@ impl Link {
                 t.set_read_timeout(Some(Duration::from_secs(10)))?;
                 t.set_write_timeout(Some(Duration::from_secs(5)))?;
                 if !host {
-                    packet(&mut t, &Message::Hello(pin, army, deck.clone()))?;
+                    packet(&mut t, &Message::Hello(pin | PROTOCOL, army, deck.clone()))?;
                 }
                 let hello = read(&mut t)?;
                 match &hello {
-                    Message::Hello(p, a, d) if *p == pin && *a < 7 && valid(d) => {}
+                    Message::Hello(p, a, d) if *p == (pin | PROTOCOL) && *a < 7 && valid(d) => {}
                     _ => return Err(io::ErrorKind::InvalidData.into()),
                 }
                 if host {
-                    packet(&mut t, &Message::Hello(pin, army, deck.clone()))?;
+                    packet(&mut t, &Message::Hello(pin | PROTOCOL, army, deck.clone()))?;
                 }
                 if input.send(Ok(hello)).is_err() {
                     return Ok(());
@@ -96,6 +97,8 @@ impl Link {
                         Message::Orders(o) if host && o.len() <= 128 => {}
                         Message::Frame(g)
                             if !host
+                                && g.cues.len() <= crate::fx::LIMIT
+                                && g.cues.iter().all(crate::fx::Cue::valid)
                                 && g.units.len() <= 48
                                 && g.armies.iter().all(|a| *a < 7)
                                 && valid(&g.decks[1])
