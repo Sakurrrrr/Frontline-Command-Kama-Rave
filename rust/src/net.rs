@@ -21,7 +21,7 @@ pub struct Link {
     rx: Mutex<Receiver<Result<Message, String>>>,
 }
 const PORT: u16 = 38471;
-const PROTOCOL: u32 = 0x04000000;
+const PROTOCOL: u32 = 0x05000000;
 fn packet(t: &mut TcpStream, m: &Message) -> io::Result<()> {
     let b = bincode::options()
         .serialize(m)
@@ -44,7 +44,14 @@ fn read(t: &mut TcpStream) -> io::Result<Message> {
         .map_err(|_| io::ErrorKind::InvalidData.into())
 }
 impl Link {
-    pub fn start(host: bool, ip: String, pin: u32, army: usize, deck: Vec<usize>) -> Self {
+    pub fn start(
+        host: bool,
+        ip: String,
+        pin: u32,
+        army: usize,
+        deck: Vec<usize>,
+        houses: usize,
+    ) -> Self {
         let (tx, out) = mpsc::sync_channel(4);
         let (input, rx) = mpsc::sync_channel(8);
         std::thread::spawn(move || {
@@ -79,7 +86,7 @@ impl Link {
                 let hello = read(&mut t)?;
                 match &hello {
                     Message::Hello(p, a, d) if *p == (pin | PROTOCOL) && *a < 7 && valid(d) => {}
-                    _ => return Err(io::ErrorKind::InvalidData.into()),
+                    _ => return Err(io::Error::other("Проверьте карту, версию игры и код")),
                 }
                 if host {
                     packet(&mut t, &Message::Hello(pin | PROTOCOL, army, deck.clone()))?;
@@ -107,7 +114,7 @@ impl Link {
                                     u.side < 2
                                         && u.model < 336
                                         && (!u.included || u.k() == 5)
-                                        && u.house.is_none_or(|j| j < crate::data::QUARTERS)
+                                        && u.house.is_none_or(|j| j < houses)
                                         && u.yaw.is_finite()
                                         && u.swivel.is_finite()
                                         && u.bank.is_finite()

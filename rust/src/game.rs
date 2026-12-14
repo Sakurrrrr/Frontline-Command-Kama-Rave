@@ -103,8 +103,8 @@ pub fn value(i: usize) -> f32 {
         2.
     }
 }
-pub fn polygon(i: usize) -> [(f32, f32); 6] {
-    let (x, y, _) = POINTS[i];
+pub fn polygon(d: &Data, i: usize) -> [(f32, f32); 6] {
+    let (x, y, _) = d.points[i];
     let (r, h) = if i < 6 { (410., 385.) } else { (200., 234.) };
     let j = if i % 2 == 0 { 22. } else { -22. };
     [
@@ -116,8 +116,8 @@ pub fn polygon(i: usize) -> [(f32, f32); 6] {
         (x - r + 12., y + h - 10.),
     ]
 }
-pub fn inside(i: usize, x: f32, y: f32) -> bool {
-    let p = polygon(i);
+pub fn inside(d: &Data, i: usize, x: f32, y: f32) -> bool {
+    let p = polygon(d, i);
     (0..6).all(|j| {
         let (a, b) = p[j];
         let (c, d) = p[(j + 1) % 6];
@@ -188,19 +188,25 @@ impl Game {
     fn spawn(&mut self, d: &Data, s: usize, n: usize, l: usize) {
         let field = !self.deploy() && self.owner[6 + l] == s as i8;
         let base = if field {
-            POINTS[6 + l].0 - 81.
+            d.points[6 + l].0 - 81.
         } else if s == 0 {
             60.
         } else {
-            WIDTH - 222.
+            d.width - 222.
         };
-        let l = l % 3;
+        let lane = d.points[6 + if field { l } else { s * 3 + l % 3 }].1;
         let mut x = base;
-        let mut y = LANES[l];
+        let mut y = lane;
         for i in 0..28 {
             x = base + (if !field && s == 1 { 3 - i % 4 } else { i % 4 }) as f32 * 54.;
-            y = LANES[l] + [0., -50., 50., -100., 100., 150., -150.][i / 4];
-            if field && built_up(x, y) {
+            y = lane + [0., -50., 50., -100., 100., 150., -150.][i / 4];
+            if (field && d.map == 0 && built_up(x, y))
+                || (d.map != 0
+                    && (d.surface[d.index(x, y)] == 6
+                        || d.homes
+                            .iter()
+                            .any(|&(a, b, _, _)| (x - a).abs() < 17. && (y - b).abs() < 14.)))
+            {
                 continue;
             }
             if !self
@@ -334,15 +340,15 @@ impl Game {
         if let Move(_, x, y) = o {
             if !x.is_finite()
                 || !y.is_finite()
-                || deploy && (if s == 0 { x > 280. } else { x < WIDTH - 280. })
+                || deploy && (if s == 0 { x > 280. } else { x < d.width - 280. })
             {
                 return;
             }
             let u = &mut self.units[i];
             u.stop();
             u.house = None;
-            u.a = x.clamp(25., WIDTH - 25.);
-            u.b = y.clamp(32., HEIGHT - 32.);
+            u.a = x.clamp(25., d.width - 25.);
+            u.b = y.clamp(32., d.height - 32.);
             if deploy {
                 u.x = u.a;
                 u.y = u.b;
@@ -419,37 +425,37 @@ impl Game {
             if u.side != 1 || u.passenger != 0 {
                 continue;
             }
-            if u.bus() && u.x < WIDTH - 850. {
+            if u.bus() && u.x < d.width - 850. {
                 self.unload(i);
             }
             let u = &self.units[i];
             if u.dist(u.a, u.b) > 3.
-                || u.cmd && (0..6).any(|j| inside(j, u.x, u.y) && self.owner[j] != 1)
+                || u.cmd && (0..6).any(|j| inside(d, j, u.x, u.y) && self.owner[j] != 1)
             {
                 continue;
             }
             if u.cmd && entry.is_none() {
-                let (x, y, _) = POINTS[10];
+                let (x, y, _) = d.points[10];
                 self.order(d, 1, Move(u.id, x, y));
                 continue;
             }
             let Some(j) = (0..6).filter(|&j| self.owner[j] != 1).min_by_key(|&j| {
-                let (x, y, _) = POINTS[j];
+                let (x, y, _) = d.points[j];
                 u.dist(x, y) as i32
                     + if u.cmd {
                         0
                     } else {
                         self.units
                             .iter()
-                            .filter(|v| v.side == 1 && inside(j, v.a, v.b))
+                            .filter(|v| v.side == 1 && inside(d, j, v.a, v.b))
                             .count() as i32
                             * 110
                     }
             }) else {
                 continue;
             };
-            let (x, y, _) = POINTS[j];
-            if !inside(j, u.x, u.y) {
+            let (x, y, _) = d.points[j];
+            if !inside(d, j, u.x, u.y) {
                 self.order(
                     d,
                     1,
@@ -559,10 +565,19 @@ impl Game {
                 let river = 3000. - u.y * 0.5
                     + 32. * WORLD * ((u.y - 1200.) * std::f32::consts::PI / (290. * WORLD)).sin();
                 let slow = u.k() < 6
-                    && (u.x - river).abs() < 22. * WORLD
-                    && !LANES.iter().any(|y| (u.y - y).abs() < 18. * WORLD);
+                    && (if d.map != 0 {
+                        d.surface[d.index(u.x, u.y)] == 6
+                    } else {
+                        (u.x - river).abs() < 22. * WORLD
+                            && !LANES.iter().any(|y| (u.y - y).abs() < 18. * WORLD)
+                    });
                 let step = (dt
                     * c.speed
+                    * if d.map != 0 && u.k() < 6 && matches!(d.surface[d.index(u.x, u.y)], 7 | 8) {
+                        1.25
+                    } else {
+                        1.
+                    }
                     * (1. - diff.abs() * 0.72).clamp(0., 1.)
                     * if slow { 0.32 } else { 1. }
                     / dist)
@@ -657,16 +672,16 @@ impl Game {
                 }
                 let a = (u.y - v.y).atan2(u.x - v.x);
                 let push = (16. - r) * 0.25;
-                u.x = (u.x + a.cos() * push).clamp(25., WIDTH - 25.);
-                u.y = (u.y + a.sin() * push).clamp(32., HEIGHT - 32.);
-                v.x = (v.x - a.cos() * push).clamp(25., WIDTH - 25.);
-                v.y = (v.y - a.sin() * push).clamp(32., HEIGHT - 32.);
+                u.x = (u.x + a.cos() * push).clamp(25., d.width - 25.);
+                u.y = (u.y + a.sin() * push).clamp(32., d.height - 32.);
+                v.x = (v.x - a.cos() * push).clamp(25., d.width - 25.);
+                v.y = (v.y - a.sin() * push).clamp(32., d.height - 32.);
             }
         }
         for j in 0..POINTS.len() {
             let mut here = [false; 2];
             for u in &self.units {
-                if u.cmd && inside(j, u.x, u.y) {
+                if u.cmd && inside(d, j, u.x, u.y) {
                     here[u.side] = true;
                 }
             }

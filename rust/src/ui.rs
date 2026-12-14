@@ -32,7 +32,7 @@ fn head(ui: &mut Ui, t: &str) {
     ui.label(Text::new(t).size(12.).strong().color(MINT));
 }
 fn title(ui: &mut Ui) {
-    head(ui, "F C    /    0 4       •       K A M A   R A V E");
+    head(ui, "F C    /    0 5       •       K A M A   R A V E");
     ui.label(
         Text::new("FRONTLINE COMMAND")
             .size(28.)
@@ -213,6 +213,24 @@ pub fn menu(ctx: &egui::Context, s: &mut State, d: &Data, exit: &mut EventWriter
                     }
                 } else {
                     ui.horizontal(|ui| {
+                        for i in [1, 2, 0] {
+                            if button(ui, crate::maps::NAMES[i], d.map == i, 111.) {
+                                s.map = i;
+                                s.minimap = None;
+                                s.notice.clear();
+                            }
+                        }
+                    });
+                    ui.label(format!(
+                        "{} × {}    •    {} гарнизонов",
+                        d.width,
+                        d.height,
+                        d.quarters.len()
+                    ));
+                    if d.map != 0 {
+                        ui.small("© OpenStreetMap · OpenFreeMap · © OpenMapTiles");
+                    }
+                    ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             head(ui, "АРМИЯ");
                             army(ui, "mine", &mut s.army);
@@ -305,9 +323,10 @@ pub fn menu(ctx: &egui::Context, s: &mut State, d: &Data, exit: &mut EventWriter
                                     s.link = Some(Link::start(
                                         host,
                                         s.ip.clone(),
-                                        s.pin.parse().unwrap(),
+                                        s.pin.parse::<u32>().unwrap() | ((d.map as u32) << 20),
                                         s.army,
                                         s.decks.current(s.army),
+                                        d.quarters.len(),
                                     ));
                                     s.notice = if host {
                                         "Ожидание соперника"
@@ -506,8 +525,8 @@ pub fn battle(
         }
     }
     if g.deploy() {
-        let x = if side == 0 { 0. } else { WIDTH - 280. };
-        let strip: Vec<_> = [(x, 0.), (x + 280., 0.), (x + 280., HEIGHT), (x, HEIGHT)]
+        let x = if side == 0 { 0. } else { d.width - 280. };
+        let strip: Vec<_> = [(x, 0.), (x + 280., 0.), (x + 280., d.height), (x, d.height)]
             .iter()
             .filter_map(|&(a, b)| point(a, b, 1.))
             .collect();
@@ -520,14 +539,14 @@ pub fn battle(
         }
     }
     if s.eye.dist > 185. {
-        for (i, &(x, y, name)) in POINTS.iter().enumerate() {
+        for (i, &(x, y, name)) in d.points.iter().enumerate() {
             let own = g.owner[i];
             let color = if own < 0 {
                 PALE
             } else {
                 team(own as usize, side)
             };
-            let shape: Vec<_> = polygon(i)
+            let shape: Vec<_> = polygon(d, i)
                 .iter()
                 .filter_map(|&(a, b)| point(a, b, 0.8))
                 .collect();
@@ -557,7 +576,13 @@ pub fn battle(
             }
         }
     }
-    for (i, q) in d.quarters.iter().enumerate() {
+    for i in visible
+        .iter()
+        .filter_map(|u| u.house)
+        .filter(|i| Some(*i) != hover)
+        .chain(hover)
+    {
+        let q = &d.quarters[i];
         let owner = visible.iter().find(|u| u.house == Some(i));
         if hover != Some(i) && (owner.is_none() || s.eye.dist > 630.) {
             continue;
@@ -738,10 +763,12 @@ pub fn battle(
         .resizable(false)
         .frame(panel())
         .show(ctx, |ui| {
-            let (rect, res) =
-                ui.allocate_exact_size(vec2(238., 119.), egui::Sense::click_and_drag());
+            let (rect, res) = ui.allocate_exact_size(
+                vec2(238., 238. * d.height / d.width),
+                egui::Sense::click_and_drag(),
+            );
             let map = |x: f32, y: f32| {
-                rect.min + vec2(x / WIDTH * rect.width(), y / HEIGHT * rect.height())
+                rect.min + vec2(x / d.width * rect.width(), y / d.height * rect.height())
             };
             let pen = ui.painter_at(rect);
             pen.rect_filled(rect, 1., Col::from_rgb(44, 59, 46));
@@ -771,15 +798,21 @@ pub fn battle(
             if footprint.len() == 4 {
                 pen.add(egui::Shape::closed_line(footprint, (1.5, PALE)));
             }
-            for i in 0..POINTS.len() {
-                let (a, b, _) = POINTS[i];
+            for i in 0..d.points.len() {
+                let (a, b, _) = d.points[i];
                 pen.rect_stroke(
                     Rect::from_center_size(
                         map(a, b),
                         if i < 6 {
-                            vec2(40., 38.)
+                            vec2(
+                                820. * rect.width() / d.width,
+                                770. * rect.height() / d.height,
+                            )
                         } else {
-                            vec2(20., 23.)
+                            vec2(
+                                400. * rect.width() / d.width,
+                                468. * rect.height() / d.height,
+                            )
                         },
                     ),
                     0.,
@@ -798,15 +831,15 @@ pub fn battle(
             }
             pen.circle_stroke(map(s.eye.x, s.eye.y), 5., (1.5, PALE));
             if let Some(p) = res.interact_pointer_pos() {
-                s.eye.x = (p.x - rect.left()) / rect.width() * WIDTH;
-                s.eye.y = (p.y - rect.top()) / rect.height() * HEIGHT;
+                s.eye.x = (p.x - rect.left()) / rect.width() * d.width;
+                s.eye.y = (p.y - rect.top()) / rect.height() * d.height;
             }
             ui.horizontal(|ui| {
                 if button(ui, "База", false, 65.) {
-                    s.eye = Eye::home(side);
+                    s.eye = Eye::home(side, d);
                 }
                 if button(ui, "Обзор", false, 74.) {
-                    s.eye = Eye::overview();
+                    s.eye = Eye::overview(d);
                 }
                 if button(ui, "Меню", false, 80.) {
                     s.help = !s.help;
@@ -970,10 +1003,10 @@ pub fn battle(
         return;
     }
     if keys.just_pressed(Tab) {
-        s.eye = Eye::overview();
+        s.eye = Eye::overview(d);
     }
     if keys.just_pressed(Home) {
-        s.eye = Eye::home(side);
+        s.eye = Eye::home(side, d);
     }
     if center && !picked.is_empty() {
         s.eye.x = picked.iter().map(|u| u.x).sum::<f32>() / picked.len() as f32;
@@ -1035,9 +1068,10 @@ pub fn battle(
     e.pitch = e.pitch.clamp(0.14, 1.52);
     if !ctx.is_pointer_over_area() && area.contains(cursor) {
         if wheel != 0. {
-            let dist = (e.dist * 0.81_f32.powf(wheel.clamp(-4., 4.))).clamp(24., 5200.);
+            let dist = (e.dist * 0.81_f32.powf(wheel.clamp(-4., 4.)))
+                .clamp(24., d.width.max(d.height * 1.6));
             if let Some(p) = pointer {
-                if p.x >= 0. && p.x <= WIDTH && p.y >= 0. && p.y <= HEIGHT {
+                if p.x >= 0. && p.x <= d.width && p.y >= 0. && p.y <= d.height {
                     e.x += (p.x - e.x) * (1. - dist / e.dist);
                     e.y += (p.y - e.y) * (1. - dist / e.dist);
                 }
@@ -1059,7 +1093,7 @@ pub fn battle(
             } else if let Some(j) = hover {
                 s.queued.push(Order::Enter(picked[0].id, j));
             } else if let Some(p) =
-                pointer.filter(|v| v.x >= 0. && v.y >= 0. && v.x <= WIDTH && v.y <= HEIGHT)
+                pointer.filter(|v| v.x >= 0. && v.y >= 0. && v.x <= d.width && v.y <= d.height)
             {
                 let n = picked.len().max(1);
                 let cols = match s.formation {
@@ -1096,6 +1130,6 @@ pub fn battle(
             s.drag = None;
         }
     }
-    e.x = e.x.clamp(0., WIDTH);
-    e.y = e.y.clamp(0., HEIGHT);
+    e.x = e.x.clamp(0., d.width);
+    e.y = e.y.clamp(0., d.height);
 }

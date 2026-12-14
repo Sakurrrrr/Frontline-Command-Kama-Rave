@@ -2,6 +2,7 @@
 mod data;
 mod fx;
 mod game;
+mod maps;
 mod net;
 mod render;
 mod scene;
@@ -26,19 +27,19 @@ struct Eye {
     dist: f32,
 }
 impl Eye {
-    fn overview() -> Self {
+    fn overview(d: &Data) -> Self {
         Self {
-            x: 2400.,
-            y: 1200.,
+            x: d.width * 0.5,
+            y: d.height * 0.5,
             yaw: 0.,
             pitch: 1.41,
-            dist: 3870.,
+            dist: (d.width * 0.72).max(d.height * 1.35),
         }
     }
-    fn home(s: usize) -> Self {
+    fn home(s: usize, d: &Data) -> Self {
         Self {
-            x: if s == 0 { 610. } else { 4190. },
-            y: 1200.,
+            x: if s == 0 { 610. } else { d.width - 610. },
+            y: d.points[7 + s * 3].1,
             yaw: if s == 0 { 1.57 } else { -1.57 },
             pitch: 0.93,
             dist: 1900.,
@@ -59,6 +60,7 @@ impl Eye {
 }
 #[derive(Resource)]
 struct State {
+    map: usize,
     eye: Eye,
     game: Option<Game>,
     decks: Decks,
@@ -123,6 +125,11 @@ impl State {
             elim: false,
             low: false,
             side: 0,
+            map: if std::env::args().any(|a| a == "--smoke") {
+                0
+            } else {
+                1
+            },
             selected: default(),
             groups: default(),
             link: None,
@@ -159,7 +166,7 @@ impl State {
             g.ready[1] = true;
         }
         self.game = Some(g);
-        self.eye = Eye::home(0);
+        self.eye = Eye::home(0, d);
         self.notice.clear();
         self.tab = 1;
     }
@@ -176,7 +183,7 @@ impl State {
         self.queued.clear();
         self.notice.clear();
         self.speed = 1.;
-        self.eye = Eye::overview();
+        self.minimap = None;
     }
     fn tick(&mut self, d: &Data, dt: f32) {
         self.fps = self.fps * 0.94 + 0.06 / dt.max(0.001);
@@ -196,7 +203,7 @@ impl State {
                 }
                 Ok(Message::Frame(g)) => {
                     if self.game.is_none() {
-                        self.eye = Eye::home(1);
+                        self.eye = Eye::home(1, d);
                         self.tab = 1;
                         self.notice.clear();
                     }
@@ -258,10 +265,17 @@ fn main() {
             ..default()
         }))
         .add_plugins(EguiPlugin)
-        .add_systems(Startup, (render::setup, fx::setup))
+        .add_systems(Startup, fx::setup)
         .add_systems(
             Update,
-            (control, render::draw, render::grass, fx::draw).chain(),
+            (
+                render::setup,
+                control,
+                render::draw,
+                render::grass,
+                fx::draw,
+            )
+                .chain(),
         )
         .run();
 }
@@ -314,9 +328,9 @@ fn control(
                 };
             } else {
                 s.eye = Eye {
-                    x: 2447.,
-                    y: 1153.,
-                    dist: 580.,
+                    x: d.points[2].0,
+                    y: d.points[2].1,
+                    dist: if d.map == 0 { 580. } else { 1050. },
                     pitch: 0.73,
                     yaw: -0.68,
                 };
@@ -341,7 +355,7 @@ fn control(
             s.edit = false;
             s.decks.decks[0][s.decks.active[0]] = presets()[0].clone();
             s.start(&d, 3, presets()[0].clone());
-            s.eye = Eye::overview();
+            s.eye = Eye::overview(&d);
             s.shop = true;
         }
         if s.frame == 75 {
@@ -390,7 +404,7 @@ fn control(
             g.step(&d, 0.016, false);
             assert!(g.cues.iter().any(|c| c.wreck));
         }
-        if s.frame > 145 {
+        if (146..245).contains(&s.frame) {
             fx::advance(&mut s.game.as_mut().unwrap().cues, 1. / 60.);
         }
         for (frame, name) in [(148, "tracer.png"), (162, "burst.png"), (238, "smoke.png")] {
@@ -420,7 +434,7 @@ fn control(
             u.b = 1200.;
             u.moving = true;
         }
-        if s.frame >= 245 {
+        if (245..310).contains(&s.frame) {
             s.game.as_mut().unwrap().time -= 1. / 60.;
         }
         if s.frame == 275 {
@@ -439,7 +453,42 @@ fn control(
                     .observe(save_to_disk(name));
             }
         }
-        if s.frame >= 320 {
+        if s.frame == 310 || s.frame == 380 {
+            s.reset();
+            s.map = if s.frame == 310 { 1 } else { 2 };
+        }
+        if s.frame == 318 || s.frame == 388 {
+            s.start(&d, 3, presets()[0].clone());
+            s.eye = Eye::overview(&d);
+        }
+        if s.frame == 348 || s.frame == 418 {
+            let (x, y, _) = d.points[if d.map == 1 { 2 } else { 3 }];
+            let &(x, y, _, _) = d
+                .homes
+                .iter()
+                .min_by_key(|h| ((h.0 - x).hypot(h.1 - y)) as i32)
+                .unwrap();
+            s.eye = Eye {
+                x,
+                y,
+                dist: 235.,
+                pitch: 0.55,
+                yaw: -0.57,
+            };
+        }
+        for (frame, name) in [
+            (339, "shilna.png"),
+            (369, "shilna-village.png"),
+            (409, "atnya.png"),
+            (440, "atnya-village.png"),
+        ] {
+            if s.frame == frame {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(name));
+            }
+        }
+        if s.frame >= 462 {
             exit.send(AppExit::Success);
         }
     }

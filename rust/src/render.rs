@@ -58,13 +58,30 @@ fn shape_mesh(s: &Shape) -> Mesh {
     add_shape(s, &mut v, &mut c, Vec3::ZERO, 1.);
     geometry(v, c)
 }
+#[derive(Component)]
+pub struct Terrain;
 pub fn setup(
+    old: Option<Res<Data>>,
+    s: Res<State>,
+    previous: Query<Entity, With<Terrain>>,
+    meadow: Option<Res<Meadow>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let (d, g) = Data::load();
+    if old.as_ref().is_some_and(|d| d.map == s.map) {
+        return;
+    }
+    for e in &previous {
+        commands.entity(e).despawn();
+    }
+    if let Some((e, _)) = meadow.as_ref().and_then(|m| m.mesh.as_ref()) {
+        commands.entity(*e).despawn();
+    }
+    let (d, g) = crate::maps::load(s.map);
+    let dx = d.width / 240.;
+    let dy = d.height / 120.;
     let use_gpu = RenderAssetUsages::RENDER_WORLD;
     commands.insert_resource(Meadow {
         pixels: g
@@ -104,7 +121,7 @@ pub fn setup(
     for j in 0..121 {
         for i in 0..241 {
             let n = j * 241 + i;
-            pos.push([i as f32 * 20., d.ground[n], j as f32 * 20.]);
+            pos.push([i as f32 * dx, d.ground[n], j as f32 * dy]);
             uv.push([i as f32 / 240., j as f32 / 120.]);
             let v = (1. + (d.ground[n] - d.ground[n.saturating_sub(1)]) * 0.06).clamp(0.65, 1.2);
             colors.push([v, v, v, 1.]);
@@ -154,28 +171,47 @@ pub fn setup(
         Mesh3d(meshes.add(detail_mesh)),
         MeshMaterial3d(detail),
         Detail,
+        Terrain,
     ));
     let ground = geometry(pos, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_indices(Indices::U32(idx));
-    commands.spawn((Mesh3d(meshes.add(ground)), MeshMaterial3d(terrain)));
+    commands.spawn((Mesh3d(meshes.add(ground)), MeshMaterial3d(terrain), Terrain));
     let (mut pts, mut cols) = (vec![], vec![]);
-    for &(x, y) in &[(2090., 320.), (1800., 900.), (1510., 1480.)] {
+    if d.map == 0 {
+        for &(x, y) in &[(2090., 320.), (1800., 900.), (1510., 1480.)] {
+            add_shape(
+                &g.scenery[18],
+                &mut pts,
+                &mut cols,
+                Vec3::new(x * WORLD, 0., y * WORLD),
+                WORLD,
+            );
+        }
         add_shape(
-            &g.scenery[18],
+            &crate::scene::sites(&d),
             &mut pts,
             &mut cols,
-            Vec3::new(x * WORLD, 0., y * WORLD),
-            WORLD,
+            Vec3::ZERO,
+            1.,
         );
+    } else {
+        let mut blocks: HashMap<(i32, i32), Vec<_>> = HashMap::new();
+        for &home in &d.homes {
+            blocks
+                .entry((home.0 as i32 / 400, home.1 as i32 / 400))
+                .or_default()
+                .push(home);
+        }
+        for group in blocks.values() {
+            let mesh = shape_mesh(&crate::scene::village(&d, group));
+            commands.spawn((
+                Terrain,
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(paint.clone()),
+            ));
+        }
     }
-    add_shape(
-        &crate::scene::sites(&d),
-        &mut pts,
-        &mut cols,
-        Vec3::ZERO,
-        1.,
-    );
     for road in &g.roads {
         add_shape(road, &mut pts, &mut cols, Vec3::ZERO, 1.);
     }
@@ -188,10 +224,10 @@ pub fn setup(
         }
     }
     for (x, y, dx, dy, count) in [
-        (0., 0., 20., 0., 240),
-        (0., HEIGHT, 20., 0., 240),
-        (0., 0., 0., 20., 120),
-        (WIDTH, 0., 0., 20., 120),
+        (0., 0., dx, 0., 240),
+        (0., d.height, dx, 0., 240),
+        (0., 0., 0., dy, 120),
+        (d.width, 0., 0., dy, 120),
     ] {
         for i in 0..count {
             for (k, bottom) in [
@@ -216,6 +252,7 @@ pub fn setup(
     commands.spawn((
         Mesh3d(meshes.add(geometry(pts, cols))),
         MeshMaterial3d(paint.clone()),
+        Terrain,
     ));
     let tree = g.scenery[..12]
         .iter()
@@ -292,12 +329,15 @@ pub fn setup(
         shade,
     });
     commands.insert_resource(d);
+    if old.is_some() {
+        return;
+    }
     commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             fov: 0.89,
             near: 0.35,
-            far: 9500.,
+            far: 20000.,
             ..default()
         }),
         bevy::core_pipeline::tonemapping::Tonemapping::None,
@@ -360,6 +400,11 @@ pub fn draw(
     } else {
         Visibility::Hidden
     };
+    if d.is_changed() {
+        for (_, e) in forest.drain() {
+            commands.entity(e).despawn();
+        }
+    }
     let mut needed = HashSet::new();
     let radius = if s.eye.dist > 1800. {
         0.
@@ -617,9 +662,9 @@ pub fn grass(
     };
     let mut v = vec![];
     let mut c = vec![];
-    for y in (j * 24 - 90).max(0)..(j * 24 + 90).min(HEIGHT as i32) {
-        for x in (i * 24 - 90).max(0)..(i * 24 + 90).min(WIDTH as i32) {
-            let id = (y as f32 / WORLD) as u32 * 3600 + (x as f32 / WORLD) as u32;
+    for y in (j * 24 - 90).max(0)..(j * 24 + 90).min(d.height as i32) {
+        for x in (i * 24 - 90).max(0)..(i * 24 + 90).min(d.width as i32) {
+            let id = d.index(x as f32, y as f32) as u32;
             let [r, g, b] = grass.pixels[id as usize];
             if b >= g || r > g.saturating_add(12) || g < 65 || crate::fx::hash(id) < 0.48 {
                 continue;

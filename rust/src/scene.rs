@@ -56,6 +56,72 @@ impl Builder {
         }
     }
 }
+// Batch neighbouring houses into one mesh for frustum culling.
+pub fn village(d: &Data, houses: &[(f32, f32, f32, u8)]) -> Shape {
+    let mut b = Builder {
+        origin: Vec3::ZERO,
+        mesh: empty(),
+    };
+    for &(x, y, angle, kind) in houses {
+        let seed = (x as usize * 113 + y as usize) % 41;
+        let (w, h, z) = match kind {
+            0 => (9., 3.2, 6.),
+            1 => (13., 4.1, 8.),
+            _ => (26., 6., 13.),
+        };
+        let start = b.mesh.points.len();
+        let wall = [0xbca88d, 0xc0b895, 0x96674e, 0x91968a][seed % 4];
+        let roof = [0x903f32, 0x405e56, 0x556a79, 0x777470, 0x794b3a][seed % 5];
+        b.block([0., h / 2. - 1., 0.], [w, h + 2., z], wall);
+        for side in [-1., 1.] {
+            let begin = b.mesh.points.len();
+            b.block([0., h, side * z / 4.], [w + 1., 0.4, z * 0.57], roof);
+            for p in &mut b.mesh.points[begin..] {
+                p.y += (z * 0.5 - p.z.abs()) * 0.49;
+            }
+            if kind == 2 {
+                for j in [-7., 0., 7.] {
+                    b.block([j, 2.1, side * (z / 2. + 0.08)], [5., 4.4, 0.2], 0x434d52);
+                }
+            } else {
+                for j in [-0.31, 0.31] {
+                    b.block(
+                        [j * w, h * 0.59, side * (z / 2. + 0.06)],
+                        [1.65, 1.3, 0.14],
+                        0x344953,
+                    );
+                }
+            }
+        }
+        if kind < 2 {
+            b.block([0., 1.16, z / 2. + 0.07], [1.35, 2.4, 0.2], 0x553f30);
+            b.block([-w * 0.29, h + 0.9, -1.], [0.8, 2.8, 0.8], 0x6d5549);
+            b.block([w * 0.69, 0.36, 0.], [0.16, 1.6, z * 1.7], 0x71664d);
+            if seed % 3 == 0 {
+                b.block([-w * 0.78, 1., -3.], [3.6, 2.8, 4.], 0x786750);
+                b.block([-w * 0.78, 2.5, -3.], [4., 0.3, 4.4], roof);
+            }
+        }
+        if kind == 2 {
+            if seed % 3 == 0 {
+                b.drum(-7., 0., -11., 3.4, 10., 0x969a93);
+                b.drum(-7., 10., -11., 3.65, 0.5, 0x535f60);
+            } else {
+                b.block([0., h + 3., 0.], [15., 1.4, 2.4], 0x526266);
+            }
+        } else {
+            b.block([0., 2.74, z * 0.5 + 0.65], [2.5, 0.19, 1.58], roof);
+            b.block([0., 0.1, z * 0.5 + 0.68], [2.3, 0.45, 1.5], 0x817e73);
+            b.block([0., 0.32, -z * 0.85], [w * 1.4, 1.65, 0.15], 0x70624f);
+        }
+        let rot = Quat::from_rotation_y(-angle);
+        let offset = Vec3::new(x, d.height(x, y), y);
+        for p in &mut b.mesh.points[start..] {
+            *p = rot * *p + offset;
+        }
+    }
+    b.mesh
+}
 pub fn sites(d: &Data) -> Shape {
     let mut b = Builder {
         origin: Vec3::ZERO,

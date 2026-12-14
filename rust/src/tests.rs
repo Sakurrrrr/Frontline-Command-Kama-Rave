@@ -31,7 +31,7 @@ fn catalog() {
         assert!(!c.name.is_empty() && c.hp > 0. && c.slots.len() <= 3 && !c.slots.is_empty());
     }
     for i in 0..POINTS.len() {
-        assert!(game::inside(i, POINTS[i].0, POINTS[i].1));
+        assert!(game::inside(d, i, POINTS[i].0, POINTS[i].1));
     }
 }
 #[test]
@@ -112,9 +112,23 @@ fn network() {
     use std::{thread::sleep, time::Duration};
     let d = data();
     let mut g = game();
-    let host = Link::start(true, String::new(), 182736, 0, g.decks[0].clone());
+    let host = Link::start(
+        true,
+        String::new(),
+        182736,
+        0,
+        g.decks[0].clone(),
+        d.quarters.len(),
+    );
     sleep(Duration::from_millis(300));
-    let peer = Link::start(false, "127.0.0.1".into(), 182736, 3, g.decks[1].clone());
+    let peer = Link::start(
+        false,
+        "127.0.0.1".into(),
+        182736,
+        3,
+        g.decks[1].clone(),
+        d.quarters.len(),
+    );
     let wait = |link: &Link| {
         for _ in 0..300 {
             if let Some(v) = link.recv() {
@@ -196,7 +210,7 @@ fn neutral_reinforcements() {
     g.order(d, 0, Order::Buy(unit, 1));
     assert!(g.count(0) > initial.1);
     let u = g.units.last().unwrap();
-    assert!(game::inside(7, u.x, u.y));
+    assert!(game::inside(d, 7, u.x, u.y));
 }
 #[test]
 fn steering_and_squads() {
@@ -237,5 +251,53 @@ fn all_model_variants() {
             assert!(!a.faces.is_empty() && !b.faces.is_empty());
             assert_eq!(a.faces.len() + b.faces.len(), s.faces.len());
         }
+    }
+}
+
+#[test]
+fn regional_maps() {
+    for id in 1..=2 {
+        let (d, _) = maps::load(id);
+        assert!(d.width > WIDTH && d.height > HEIGHT);
+        assert!(d.homes.len() > 900 && d.homes.len() == d.quarters.len());
+        assert!(d.ground.iter().all(|v| v.is_finite() && *v >= 0.));
+        assert_eq!(d.mini.len(), 360 * 180 * 3);
+        for code in [4, 6, 7, 8] {
+            assert!(d.surface.contains(&code));
+        }
+        for (j, &(x, y, _)) in d.points.iter().enumerate() {
+            assert!(game::inside(&d, j, x, y));
+            assert_eq!((0..12).filter(|&i| game::inside(&d, i, x, y)).count(), 1);
+        }
+        let mut g = Game::new(
+            &d,
+            [0, 3],
+            [presets()[0].clone(), presets()[0].clone()],
+            450.,
+            3000.,
+            1800.,
+            false,
+        );
+        g.ready = [true; 2];
+        let p = g
+            .units
+            .iter()
+            .find(|u| u.passenger != 0 && u.side == 0)
+            .unwrap()
+            .clone();
+        g.order(&d, 0, Order::Unload(p.passenger));
+        let i = d.quarters.len() - 1;
+        let u = g.units.iter_mut().find(|u| u.id == p.id).unwrap();
+        u.x = d.quarters[i][0] + 2.;
+        u.y = d.quarters[i][1];
+        g.order(&d, 0, Order::Enter(p.id, i));
+        for _ in 0..1300 {
+            g.step(&d, 0.05, true);
+        }
+        assert_eq!(g.owner[10], 1);
+        assert_eq!(
+            g.units.iter().find(|u| u.id == p.id).unwrap().house,
+            Some(i)
+        );
     }
 }

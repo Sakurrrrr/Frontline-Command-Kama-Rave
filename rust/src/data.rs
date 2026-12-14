@@ -20,6 +20,7 @@ pub const ROLES: [&str; 8] = [
     "Авиация",
 ];
 pub const WORLD: f32 = 4. / 3.;
+#[cfg(test)]
 pub const QUARTERS: usize = 48 + POINTS.len();
 pub fn site(x: f32, z: f32) -> (f32, f32) {
     (
@@ -86,8 +87,15 @@ pub struct Geometry {
     pub roads: Vec<Shape>,
     pub models: Vec<Shape>,
 }
+pub type Points = [(f32, f32, &'static str); 12];
 #[derive(Resource)]
 pub struct Data {
+    pub map: usize,
+    pub width: f32,
+    pub height: f32,
+    pub points: Points,
+    pub surface: Vec<u8>,
+    pub homes: Vec<(f32, f32, f32, u8)>,
     pub cards: Vec<Card>,
     pub ground: Vec<f32>,
     pub quarters: Vec<[f32; 3]>,
@@ -230,6 +238,12 @@ impl Data {
                 cards,
                 ground,
                 quarters,
+                map: 0,
+                width: WIDTH,
+                height: HEIGHT,
+                points: POINTS,
+                surface: vec![],
+                homes: vec![],
                 woods,
                 mini,
             },
@@ -243,8 +257,8 @@ impl Data {
         )
     }
     pub fn height(&self, x: f32, y: f32) -> f32 {
-        let x = (x / 20.).clamp(0., 239.999);
-        let y = (y / 20.).clamp(0., 119.999);
+        let x = (x * 240. / self.width).clamp(0., 239.999);
+        let y = (y * 120. / self.height).clamp(0., 119.999);
         let i = y as usize * 241 + x as usize;
         let z = &self.ground[i..];
         let (a, b) = (x.fract(), y.fract());
@@ -254,7 +268,14 @@ impl Data {
             z[0] + b * (z[241] - z[0]) + a * (z[242] - z[241])
         }
     }
+    pub fn index(&self, x: f32, y: f32) -> usize {
+        (y * 1800. / self.height).clamp(0., 1799.) as usize * 3600
+            + (x * 3600. / self.width).clamp(0., 3599.) as usize
+    }
     pub fn forest(&self, x: f32, y: f32) -> bool {
+        if self.map != 0 {
+            return self.surface[self.index(x, y)] == 4;
+        }
         self.woods
             .get((y / WORLD) as usize * 3600 + (x / WORLD) as usize)
             .copied()
