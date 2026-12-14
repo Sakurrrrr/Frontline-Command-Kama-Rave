@@ -32,7 +32,7 @@ fn head(ui: &mut Ui, t: &str) {
     ui.label(Text::new(t).size(12.).strong().color(MINT));
 }
 fn title(ui: &mut Ui) {
-    head(ui, "F C    /    0 3       •       K A M A   R A V E");
+    head(ui, "F C    /    0 4       •       K A M A   R A V E");
     ui.label(
         Text::new("FRONTLINE COMMAND")
             .size(28.)
@@ -51,7 +51,10 @@ fn army(ui: &mut Ui, id: &str, a: &mut usize) {
             }
         });
 }
-fn stats(ui: &mut Ui, c: &Card) {
+fn stats(ui: &mut Ui, c: &Card, model: usize) {
+    if model % 24 / 3 == 1 {
+        ui.colored_label(MINT, format!("Отряд · {} человек", squad(model)));
+    }
     ui.label(Text::new(&c.name).color(PALE).size(19.).strong());
     ui.label(format!(
         "Резерв  {}     Прочность  {:.0}     Броня  {:.0}%",
@@ -164,7 +167,7 @@ fn deck(ui: &mut Ui, s: &mut State, d: &Data) {
         });
     ui.separator();
     head(ui, "УРОН  /  РАДИУС  /  ИНТЕРВАЛ");
-    stats(ui, &d.cards[s.army * 48 + s.inspect]);
+    stats(ui, &d.cards[s.army * 48 + s.inspect], s.inspect);
     ui.horizontal(|ui| {
         if button(ui, "Сохранить и выбрать", true, 200.) {
             if valid(&s.draft) {
@@ -409,6 +412,11 @@ pub fn battle(
 ) {
     use KeyCode::*;
     let g = s.game.as_ref().unwrap();
+    if !g.can_buy(s.side, 0, s.lane) {
+        s.lane = (0..6)
+            .find(|&l| g.can_buy(s.side, 0, l))
+            .unwrap_or(1 + 3 * s.side);
+    }
     let side = s.side;
     let area = ctx.screen_rect();
     let cursor = ctx.pointer_hover_pos().unwrap_or(pos2(-100., -100.));
@@ -497,9 +505,23 @@ pub fn battle(
             }
         }
     }
+    if g.deploy() {
+        let x = if side == 0 { 0. } else { WIDTH - 280. };
+        let strip: Vec<_> = [(x, 0.), (x + 280., 0.), (x + 280., HEIGHT), (x, HEIGHT)]
+            .iter()
+            .filter_map(|&(a, b)| point(a, b, 1.))
+            .collect();
+        if strip.len() == 4 {
+            painter.add(egui::Shape::convex_polygon(
+                strip,
+                MINT.gamma_multiply(0.1),
+                (1.5, MINT),
+            ));
+        }
+    }
     if s.eye.dist > 185. {
         for (i, &(x, y, name)) in POINTS.iter().enumerate() {
-            let own = if i < 6 { g.owner[i] } else { (i - 6) as i8 };
+            let own = g.owner[i];
             let color = if own < 0 {
                 PALE
             } else {
@@ -523,7 +545,7 @@ pub fn battle(
                     name.into()
                 };
                 tag(&painter, p, &caption, color, 107.);
-                if i < 6 && g.cap[i] != 0. {
+                if g.cap[i] != 0. {
                     painter.line_segment(
                         [
                             p + vec2(-52., 12.),
@@ -540,7 +562,7 @@ pub fn battle(
         if hover != Some(i) && (owner.is_none() || s.eye.dist > 630.) {
             continue;
         }
-        let pts: Vec<_> = [(-16., -14.), (16., -14.), (16., 14.), (-16., 14.)]
+        let pts: Vec<_> = [(-21., -19.), (21., -19.), (21., 19.), (-21., 19.)]
             .iter()
             .filter_map(|(a, b)| point(q[0] + a, q[1] + b, 1.))
             .collect();
@@ -643,6 +665,16 @@ pub fn battle(
                     ui.label(format!("{:.0} FPS", s.fps));
                 }
             });
+            if !g.can_buy(side, 0, s.lane) {
+                ui.colored_label(
+                    MINT,
+                    if g.can_buy(side, 48, s.lane) {
+                        "Вызовите резервную КШМ кнопкой «ШТАБ»"
+                    } else {
+                        "Поставьте КШМ на точку ввода на 6 секунд"
+                    },
+                );
+            }
             if s.shop {
                 ui.horizontal_wrapped(|ui| {
                     for (k, t) in ["РЗВ", "ПЕХ", "ТНК", "ПДР", "РЕМ", "ТРН", "ВРТ", "СМЛ"]
@@ -675,7 +707,7 @@ pub fn battle(
                         if r.clicked() {
                             s.queued.push(Buy(id, s.lane));
                         }
-                        r.on_hover_ui(|ui| stats(ui, c));
+                        r.on_hover_ui(|ui| stats(ui, c, id));
                         count += 1;
                         if count % 3 == 0 {
                             ui.end_row();
@@ -686,9 +718,14 @@ pub fn battle(
                     ui.label("В деке нет карт этого класса");
                 }
                 ui.horizontal(|ui| {
-                    head(ui, "ЛИНИЯ ВВОДА");
-                    for (i, n) in ["A", "B", "C"].iter().enumerate() {
-                        if button(ui, *n, s.lane == i, 42.) {
+                    head(ui, "ВВОД");
+                    for (i, n) in ["A", "B", "C", "D", "E", "F"].iter().enumerate() {
+                        if ui
+                            .add_enabled_ui(g.can_buy(side, 0, i), |ui| {
+                                button(ui, *n, s.lane == i, 42.)
+                            })
+                            .inner
+                        {
                             s.lane = i;
                         }
                     }
@@ -704,7 +741,7 @@ pub fn battle(
             let (rect, res) =
                 ui.allocate_exact_size(vec2(238., 119.), egui::Sense::click_and_drag());
             let map = |x: f32, y: f32| {
-                rect.min + vec2(x / 3600. * rect.width(), y / 1800. * rect.height())
+                rect.min + vec2(x / WIDTH * rect.width(), y / HEIGHT * rect.height())
             };
             let pen = ui.painter_at(rect);
             pen.rect_filled(rect, 1., Col::from_rgb(44, 59, 46));
@@ -734,7 +771,7 @@ pub fn battle(
             if footprint.len() == 4 {
                 pen.add(egui::Shape::closed_line(footprint, (1.5, PALE)));
             }
-            for i in 0..8 {
+            for i in 0..POINTS.len() {
                 let (a, b, _) = POINTS[i];
                 pen.rect_stroke(
                     Rect::from_center_size(
@@ -742,11 +779,18 @@ pub fn battle(
                         if i < 6 {
                             vec2(40., 38.)
                         } else {
-                            vec2(19., 115.)
+                            vec2(20., 23.)
                         },
                     ),
                     0.,
-                    (1., PALE.gamma_multiply(0.55)),
+                    (
+                        1.3,
+                        if g.owner[i] < 0 {
+                            PALE.gamma_multiply(0.7)
+                        } else {
+                            team(g.owner[i] as usize, side)
+                        },
+                    ),
                 );
             }
             for u in &visible {
@@ -754,8 +798,8 @@ pub fn battle(
             }
             pen.circle_stroke(map(s.eye.x, s.eye.y), 5., (1.5, PALE));
             if let Some(p) = res.interact_pointer_pos() {
-                s.eye.x = (p.x - rect.left()) / rect.width() * 3600.;
-                s.eye.y = (p.y - rect.top()) / rect.height() * 1800.;
+                s.eye.x = (p.x - rect.left()) / rect.width() * WIDTH;
+                s.eye.y = (p.y - rect.top()) / rect.height() * HEIGHT;
             }
             ui.horizontal(|ui| {
                 if button(ui, "База", false, 65.) {
@@ -807,7 +851,15 @@ pub fn battle(
                 let c = u.card(d);
                 head(
                     ui,
-                    &format!("{}   /   {} выбранных", u.name(d), picked.len()),
+                    &format!(
+                        "{}   /   {} выбранных",
+                        if u.k() == 1 {
+                            format!("{} · {} чел.", u.name(d), squad(u.model))
+                        } else {
+                            u.name(d).to_owned()
+                        },
+                        picked.len()
+                    ),
                 );
                 ui.label(format!(
                     "Прочность {:.0}/{:.0}    Броня {:.0}%    Скорость {:.0}",
@@ -885,7 +937,7 @@ pub fn battle(
             .title_bar(false)
             .frame(panel())
             .show(ctx, |ui| {
-                head(ui, "РАССТАНОВКА   /   ПКМ В СВОЕЙ ЗОНЕ");
+                head(ui, "РАССТАНОВКА   /   ПКМ В СТАРТОВОЙ ПОЛОСЕ");
                 if button(
                     ui,
                     if g.ready[side] {
@@ -909,7 +961,7 @@ pub fn battle(
     if s.help || g.winner.is_some() {
         egui::Window::new("menu").title_bar(false).resizable(false).anchor(Align2::CENTER_CENTER,[0.,0.]).frame(panel()).show(ctx,|ui|{
  title(ui);if let Some(w)=g.winner{ui.heading(if w==side{"Победа"}else{"Поражение"});}else{
- ui.label("WASD • камера     Q/E • поворот     R/F • наклон\nЛКМ • выбор    ПКМ • приказ    U • высадка\nКолесо • масштаб    Tab • карта    C • осмотр\nF8 • детализация    F9 • FPS     F11 • полный экран\nТолько штаб может захватить сектор.\nCtrl + F1–F5 • запомнить группу    F1–F5 • выбрать");
+ ui.label("WASD • камера     Q/E • поворот     R/F • наклон\nЛКМ • выбор    ПКМ • приказ    U • высадка\nКолесо • масштаб    Tab • карта    C • осмотр\nF8 • детализация    F9 • FPS     F11 • полный экран\nКШМ занимает точку ввода за 6 секунд.\nCtrl + F1–F5 • запомнить группу    F1–F5 • выбрать");
  if button(ui,"Вернуться",true,310.){s.help=false;}}
  if button(ui,"Завершить матч",false,310.){back=true;}});
         if back {
@@ -983,9 +1035,9 @@ pub fn battle(
     e.pitch = e.pitch.clamp(0.14, 1.52);
     if !ctx.is_pointer_over_area() && area.contains(cursor) {
         if wheel != 0. {
-            let dist = (e.dist * 0.81_f32.powf(wheel.clamp(-4., 4.))).clamp(24., 3900.);
+            let dist = (e.dist * 0.81_f32.powf(wheel.clamp(-4., 4.))).clamp(24., 5200.);
             if let Some(p) = pointer {
-                if p.x >= 0. && p.x <= 3600. && p.y >= 0. && p.y <= 1800. {
+                if p.x >= 0. && p.x <= WIDTH && p.y >= 0. && p.y <= HEIGHT {
                     e.x += (p.x - e.x) * (1. - dist / e.dist);
                     e.y += (p.y - e.y) * (1. - dist / e.dist);
                 }
@@ -1007,7 +1059,7 @@ pub fn battle(
             } else if let Some(j) = hover {
                 s.queued.push(Order::Enter(picked[0].id, j));
             } else if let Some(p) =
-                pointer.filter(|v| v.x >= 0. && v.y >= 0. && v.x <= 3600. && v.y <= 1800.)
+                pointer.filter(|v| v.x >= 0. && v.y >= 0. && v.x <= WIDTH && v.y <= HEIGHT)
             {
                 let n = picked.len().max(1);
                 let cols = match s.formation {
@@ -1044,6 +1096,6 @@ pub fn battle(
             s.drag = None;
         }
     }
-    e.x = e.x.clamp(0., 3600.);
-    e.y = e.y.clamp(0., 1800.);
+    e.x = e.x.clamp(0., WIDTH);
+    e.y = e.y.clamp(0., HEIGHT);
 }

@@ -19,17 +19,40 @@ pub const ROLES: [&str; 8] = [
     "Вертолёты",
     "Авиация",
 ];
-pub const POINTS: [(f32, f32, &str); 8] = [
-    (1025., 480., "FEODOR"),
-    (1025., 1320., "CENTER"),
-    (1800., 480., "GREGORY"),
-    (1800., 1320., "BORIS"),
-    (2575., 480., "CHARITON"),
-    (2575., 1320., "ANNA"),
-    (155., 900., "ELENA"),
-    (3445., 900., "DMITRI"),
+pub const WORLD: f32 = 4. / 3.;
+pub const QUARTERS: usize = 48 + POINTS.len();
+pub fn site(x: f32, z: f32) -> (f32, f32) {
+    (
+        x + if x < WIDTH / 2. { -115. } else { 115. },
+        z + if z > HEIGHT / 2. { -94. } else { 94. },
+    )
+}
+pub fn built_up(x: f32, z: f32) -> bool {
+    POINTS.iter().any(|&(a, b, _)| {
+        let (u, v) = site(a, b);
+        (x - u).abs() < 61. && (z - v).abs() < 44.
+    })
+}
+pub const WIDTH: f32 = 4800.;
+pub const HEIGHT: f32 = 2400.;
+pub const LANES: [f32; 3] = [320. * WORLD, 1200., 1480. * WORLD];
+pub const POINTS: [(f32, f32, &str); 12] = [
+    (1367., 640., "FEODOR"),
+    (1367., 1760., "CENTER"),
+    (2400., 640., "GREGORY"),
+    (2400., 1760., "BORIS"),
+    (3433., 640., "CHARITON"),
+    (3433., 1760., "ANNA"),
+    (510., LANES[0], "ВВОД A"),
+    (510., LANES[1], "ВВОД B"),
+    (510., LANES[2], "ВВОД C"),
+    (4290., LANES[0], "ВВОД D"),
+    (4290., LANES[1], "ВВОД E"),
+    (4290., LANES[2], "ВВОД F"),
 ];
-pub const LANES: [f32; 3] = [320., 900., 1480.];
+pub fn squad(model: usize) -> usize {
+    10 + model % 3 + 3 * (model % 48 / 24)
+}
 pub const SCALE: [f32; 8] = [0.34, 0.34, 0.44, 0.45, 0.4, 0.4, 0.74, 0.79];
 pub struct Slot {
     pub title: String,
@@ -148,18 +171,31 @@ impl Data {
             }
         }
         let ground = (0..241 * 121).map(|_| r.f()).collect();
-        let quarters = (0..r.n())
-            .map(|_| [r.n() as f32, r.n() as f32, r.n() as f32])
+        let mut quarters: Vec<_> = (0..r.n())
+            .map(|_| {
+                [
+                    r.n() as f32 * WORLD,
+                    r.n() as f32 * WORLD,
+                    r.n() as f32 * WORLD,
+                ]
+            })
             .collect();
+        for &(x, z, _) in &POINTS {
+            let (a, b) = site(x, z);
+            quarters.push([a - 14., b - 9., b + 13.]);
+        }
         let scenery = (0..19).map(|_| r.shape()).collect();
         let mut woods = vec![false; 3600 * 1800];
         let instances = (0..r.n())
-            .map(|_| {
+            .filter_map(|_| {
                 let kind = r.n();
                 let x = r.f();
                 let y = r.f();
                 let z = r.f();
                 let size = r.f();
+                if kind < 12 && built_up(x * WORLD, y * WORLD) {
+                    return None;
+                }
                 if kind < 12 {
                     let radius = (size * 7.8) as i32;
                     for a in -radius..=radius {
@@ -170,14 +206,23 @@ impl Data {
                         }
                     }
                 }
-                Instance {
+                Some(Instance {
                     kind,
-                    pos: Vec3::new(x, z, y),
+                    pos: Vec3::new(x * WORLD, z, y * WORLD),
                     size,
-                }
+                })
             })
             .collect();
-        let roads = (0..r.n()).map(|_| r.shape()).collect();
+        let roads = (0..r.n())
+            .map(|_| {
+                let mut road = r.shape();
+                for p in &mut road.points {
+                    p.x *= WORLD;
+                    p.z *= WORLD;
+                }
+                road
+            })
+            .collect();
         let models = (0..345).map(|_| r.shape()).collect();
         assert!(r.0.is_empty());
         (
@@ -198,8 +243,8 @@ impl Data {
         )
     }
     pub fn height(&self, x: f32, y: f32) -> f32 {
-        let x = (x / 15.).clamp(0., 239.999);
-        let y = (y / 15.).clamp(0., 119.999);
+        let x = (x / 20.).clamp(0., 239.999);
+        let y = (y / 20.).clamp(0., 119.999);
         let i = y as usize * 241 + x as usize;
         let z = &self.ground[i..];
         let (a, b) = (x.fract(), y.fract());
@@ -211,7 +256,7 @@ impl Data {
     }
     pub fn forest(&self, x: f32, y: f32) -> bool {
         self.woods
-            .get(y as usize * 3600 + x as usize)
+            .get((y / WORLD) as usize * 3600 + (x / WORLD) as usize)
             .copied()
             .unwrap_or(false)
     }

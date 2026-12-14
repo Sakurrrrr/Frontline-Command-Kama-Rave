@@ -1,0 +1,255 @@
+//! Procedural detail meshes, merged into the terrain or cached per model.
+use crate::data::*;
+use bevy::prelude::*;
+
+fn empty() -> Shape {
+    Shape {
+        points: vec![],
+        faces: vec![],
+    }
+}
+struct Builder {
+    origin: Vec3,
+    mesh: Shape,
+}
+impl Builder {
+    fn block(&mut self, pos: [f32; 3], size: [f32; 3], color: usize) {
+        let s = &mut self.mesh;
+        let i = s.points.len();
+        for j in 0..8 {
+            let sign = |m| if j & m == 0 { -0.5 } else { 0.5 };
+            s.points.push(
+                self.origin
+                    + Vec3::from_array(pos)
+                    + Vec3::from_array(size) * Vec3::new(sign(1), sign(2), sign(4)),
+            );
+        }
+        for [a, b, c, d] in [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+            [2, 3, 7, 6],
+            [0, 4, 5, 1],
+        ] {
+            s.faces
+                .extend([[i + a, i + b, i + c, color], [i + c, i + d, i + a, color]]);
+        }
+    }
+    fn drum(&mut self, x: f32, y: f32, z: f32, r: f32, h: f32, color: usize) {
+        let s = &mut self.mesh;
+        let start = s.points.len();
+        for j in 0..16 {
+            let (a, b) = (j as f32 * std::f32::consts::TAU / 16.).sin_cos();
+            for dy in [0., h] {
+                s.points
+                    .push(self.origin + Vec3::new(x + a * r, y + dy, z + b * r));
+            }
+            let i = start + j * 2;
+            let n = start + (j + 1) % 16 * 2;
+            s.faces
+                .extend([[i, i + 1, n, color], [n, i + 1, n + 1, color]]);
+            if j > 0 && j < 15 {
+                s.faces
+                    .extend([[start + 1, i + 1, n + 1, color], [start, n, i, color]]);
+            }
+        }
+    }
+}
+pub fn sites(d: &Data) -> Shape {
+    let mut b = Builder {
+        origin: Vec3::ZERO,
+        mesh: empty(),
+    };
+    let steel = 0x535f60;
+    for (i, &(x, z, _)) in POINTS.iter().enumerate() {
+        let (x, z) = site(x, z);
+        b.origin = Vec3::new(x, d.height(x, z), z);
+        b.block([0., -1.6, 0.], [102., 3.4, 68.], 0x77756b);
+        // Loading bays with paneled doors, clerestory glazing and a deep canopy.
+        b.block(
+            [-14., 6., -9.],
+            [54., 12., 31.],
+            if i % 2 == 0 { 0xb3a38b } else { 0x8c928a },
+        );
+        b.block([-14., 12.4, -9.], [56., 1., 33.], steel);
+        for j in 0..4 {
+            let x = -34. + 13. * j as f32;
+            b.block([x, 4., 6.7], [10., 8., 0.6], 0x434b47);
+            b.block([x, 9.7, 6.7], [10., 1.7, 0.4], 0x324855);
+            for k in 1..7 {
+                b.block([x, k as f32 + 0.5, 7.1], [9.8, 0.12, 0.15], 0x828580);
+            }
+            b.block([x, 8.5, 9.], [12., 0.32, 5.], 0x979c91);
+        }
+        for j in 0..5 {
+            let x = -37. + 13. * j as f32;
+            b.block(
+                [x, 1.9, 24.],
+                [11., 3.6, 4.2],
+                [0x984935, 0x405e66, 0x757448][(j + i) % 3],
+            );
+            for k in -4..=4 {
+                b.block([x + k as f32, 2., 26.15], [0.12, 3.3, 0.18], steel);
+            }
+        }
+        if i % 3 == 0 {
+            // Elevated water tank.
+            for x in [24., 34.] {
+                for z in [-9., 1.] {
+                    b.block([x, 12., z], [1.3, 24., 1.3], steel);
+                }
+            }
+            b.drum(29., 23., -4., 10., 11., 0x99a9ab);
+            b.drum(29., 26., -4., 10.1, 2., 0x983925);
+            b.drum(29., 34., -4., 10.5, 0.8, steel);
+        } else if i % 3 == 1 {
+            for z in [-18., 0., 18.] {
+                b.drum(30., 0., z, 8., 19., 0xc3bfb1);
+                for h in [4., 11., 18.] {
+                    b.drum(30., h, z, 8.1, 0.6, steel);
+                }
+                b.drum(30., 19., z, 6., 1., steel);
+            }
+        } else {
+            b.block([30., 4., 0.], [22., 8., 33.], 0x966347);
+            for z in [-9., 9.] {
+                for k in 0..7 {
+                    b.drum(
+                        30.,
+                        8. + k as f32 * 4.,
+                        z,
+                        3.6 - k as f32 * 0.19,
+                        4.,
+                        if k % 2 == 0 { 0xa94e37 } else { 0xd6d2c4 },
+                    );
+                }
+            }
+        }
+    }
+    b.mesh
+}
+
+pub fn kit(model: usize, s: &Shape) -> Shape {
+    let mut b = Builder {
+        origin: Vec3::ZERO,
+        mesh: empty(),
+    };
+    let k = model % 24 / 3;
+    let width = s.points.iter().map(|p| p.z.abs()).fold(0., f32::max);
+    let cloth = [0x636040, 0x565638, 0x465141][model % 3];
+    if k == 1 {
+        b.block([-1.06, 4.36, 0.], [0.7, 1.68, 1.72], cloth);
+        b.block([-1.45, 4.12, 0.], [0.22, 0.76, 1.45], 0x484936);
+        for z in [-0.52, 0.52] {
+            b.block([-1.46, 4.36, z], [0.13, 1.78, 0.14], 0x2f3226);
+            b.block([0.71, 3.68, z], [0.37, 0.58, 0.54], cloth);
+        }
+        if model % 3 == 1 {
+            b.block([-1.27, 5.9, 0.64], [0.05, 2., 0.05], 0x272925);
+        }
+    } else if k < 6 {
+        let heavy = matches!(k, 2 | 3);
+        let h = if heavy { 3.9 } else { 3.35 };
+        let x = if k == 0 { 7.1 } else { 8.65 };
+        for sign in [-1., 1.] {
+            let z = sign * (width - 0.18);
+            b.block([0., h, z], [x * 1.98, 0.25, 0.44], 0x44483e);
+            for j in 0..6 {
+                let a = x * (j as f32 / 3. - 0.84);
+                b.block([a, h + 0.38, z], [x * 0.305, 0.54, 0.47], cloth);
+                for l in [-0.87, 0.87] {
+                    b.block(
+                        [a + l, h + 0.42, z + sign * 0.25],
+                        [0.13, 0.13, 0.095],
+                        0xa09978,
+                    );
+                }
+            }
+            b.block(
+                [-x * 0.65, h + 1.1, z - sign * 0.38],
+                [3.6, 1.05, 1.15],
+                cloth,
+            );
+            for a in [-1.25, 1.25] {
+                b.block(
+                    [-x * 0.65 + a, h + 1.1, z - sign * 0.38],
+                    [0.18, 1.14, 1.26],
+                    0x292d25,
+                );
+            }
+            b.block([-x, h + 0.22, z], [0.31, 0.43, 0.5], 0xb5321c);
+            b.block([x, h + 0.25, z], [0.32, 0.42, 0.5], 0xffdea1);
+        }
+    } else {
+        for sign in [-1., 1.] {
+            let (x, y, z) = if k == 7 {
+                (-2.2, 3., width - 0.45)
+            } else {
+                (-1., 4.7, width - 0.18)
+            };
+            b.block(
+                [x, y, sign * z],
+                [1., 0.32, 0.45],
+                if sign < 0. { 0xff3d22 } else { 0x32ec83 },
+            );
+            if k == 6 {
+                for j in 0..6 {
+                    b.block(
+                        [-3. + j as f32 * 0.42, 5.7, sign * z],
+                        [0.2, 1.1, 0.17],
+                        0x282f30,
+                    );
+                }
+            }
+        }
+    }
+    b.mesh
+}
+// Keep complete connected primitives together, including sloped panels.
+pub fn assembly(s: &Shape, upper: bool) -> Shape {
+    let mut result = Shape {
+        points: s.points.clone(),
+        faces: vec![],
+    };
+    let mut start = 0;
+    let mut max = 0;
+    for i in 0..=s.faces.len() {
+        if i == s.faces.len() || s.faces[i][..3].iter().all(|&v| v > max) {
+            let group = &s.faces[start..i];
+            let elevated = group
+                .iter()
+                .flat_map(|f| &f[..3])
+                .all(|&v| s.points[v].y > 5.25);
+            if elevated == upper {
+                result.faces.extend_from_slice(group);
+            }
+            start = i;
+        }
+        if i < s.faces.len() {
+            max = max.max(*s.faces[i][..3].iter().max().unwrap());
+        }
+    }
+    result
+}
+pub fn distant_squad(n: usize) -> Shape {
+    let mut b = Builder {
+        origin: Vec3::ZERO,
+        mesh: empty(),
+    };
+    for i in 0..n {
+        let (x, z) = formation(i, n);
+        b.block([x, 0.95, z], [0.84, 1.9, 0.82], 0x444831);
+        b.block([x, 2., z], [0.55, 0.44, 0.57], 0x676441);
+    }
+    b.mesh
+}
+pub fn formation(j: usize, n: usize) -> (f32, f32) {
+    let row = j / 5;
+    let count = (n - row * 5).min(5);
+    let z = (j % 5) as f32 - (count - 1) as f32 * 0.5;
+    (
+        ((n.div_ceil(5) - 1) as f32 * 0.5 - row as f32) * 3.3 - z.abs() * 0.43,
+        z * 2.7 + if row == 1 { 0.56 } else { 0. },
+    )
+}

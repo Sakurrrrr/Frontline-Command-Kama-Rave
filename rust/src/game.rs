@@ -25,6 +25,10 @@ pub struct Unit {
     pub a: f32,
     pub b: f32,
     pub yaw: f32,
+    pub bank: f32,
+    pub swivel: f32,
+    pub moving: bool,
+    pub look: f32,
     pub hp: f32,
     pub passenger: u32,
     pub board: u32,
@@ -62,6 +66,7 @@ impl Unit {
         }
     }
     pub fn stop(&mut self) {
+        self.moving = false;
         self.a = self.x;
         self.b = self.y;
         self.board = 0;
@@ -77,8 +82,8 @@ pub struct Game {
     pub ready: [bool; 2],
     pub cash: [f32; 2],
     pub scores: [f32; 2],
-    pub owner: [i8; 6],
-    pub cap: [f32; 6],
+    pub owner: [i8; 12],
+    pub cap: [f32; 12],
     pub goal: f32,
     pub time: f32,
     pub elimination: bool,
@@ -87,6 +92,9 @@ pub struct Game {
     seq: u32,
     think: f32,
     turn: usize,
+}
+fn angle(v: f32) -> f32 {
+    v.sin().atan2(v.cos())
 }
 pub fn value(i: usize) -> f32 {
     if i == 2 || i == 3 {
@@ -97,7 +105,7 @@ pub fn value(i: usize) -> f32 {
 }
 pub fn polygon(i: usize) -> [(f32, f32); 6] {
     let (x, y, _) = POINTS[i];
-    let (r, h) = if i < 6 { (308., 290.) } else { (145., 883.) };
+    let (r, h) = if i < 6 { (410., 385.) } else { (200., 234.) };
     let j = if i % 2 == 0 { 22. } else { -22. };
     [
         (x - r, y - h + 36.),
@@ -133,8 +141,8 @@ impl Game {
             ready: [false; 2],
             cash: [cash; 2],
             scores: [0.; 2],
-            owner: [-1; 6],
-            cap: [0.; 6],
+            owner: [-1; 12],
+            cap: [0.; 12],
             goal,
             time,
             elimination,
@@ -164,15 +172,37 @@ impl Game {
             .map(value)
             .sum::<f32>()
     }
+    pub fn can_buy(&self, s: usize, n: usize, l: usize) -> bool {
+        if l >= 6 {
+            return false;
+        }
+        if self.deploy() {
+            return l / 3 == s;
+        }
+        self.owner[6 + l] == s as i8
+            || (n == 48
+                && !self.units.iter().any(|u| u.side == s && u.cmd)
+                && !self.owner[6..].contains(&(s as i8))
+                && l / 3 == s)
+    }
     fn spawn(&mut self, d: &Data, s: usize, n: usize, l: usize) {
-        let mut x = 70.;
+        let field = !self.deploy() && self.owner[6 + l] == s as i8;
+        let base = if field {
+            POINTS[6 + l].0 - 81.
+        } else if s == 0 {
+            60.
+        } else {
+            WIDTH - 222.
+        };
+        let l = l % 3;
+        let mut x = base;
         let mut y = LANES[l];
-        for i in 0..24 {
-            x = 60. + (i % 4) as f32 * 54.;
-            if s == 1 {
-                x = 3600. - x;
+        for i in 0..28 {
+            x = base + (if !field && s == 1 { 3 - i % 4 } else { i % 4 }) as f32 * 54.;
+            y = LANES[l] + [0., -50., 50., -100., 100., 150., -150.][i / 4];
+            if field && built_up(x, y) {
+                continue;
             }
-            y = LANES[l] + [0., -50., 50., -100., 100., 150.][i / 4];
             if !self
                 .units
                 .iter()
@@ -193,6 +223,10 @@ impl Game {
             y,
             a: x,
             b: y,
+            bank: 0.,
+            swivel: 0.,
+            moving: false,
+            look: s as f32 * std::f32::consts::PI,
             yaw: s as f32 * std::f32::consts::PI,
             hp: 0.,
             passenger: 0,
@@ -247,7 +281,9 @@ impl Game {
         g.cues.retain_mut(|cue| cue.for_player(s));
         for u in &mut g.units {
             if u.side != s {
+                let moving = u.moving;
                 u.stop();
+                u.moving = moving;
                 u.off = 0;
             }
         }
@@ -264,7 +300,7 @@ impl Game {
                 return;
             }
             Buy(n, l) => {
-                if l > 2 || n != 48 && !self.decks[s].contains(&n) {
+                if !self.can_buy(s, n, l) || n != 48 && !self.decks[s].contains(&n) {
                     return;
                 }
                 let c = &d.cards[if n == 48 {
@@ -296,14 +332,17 @@ impl Game {
             return;
         };
         if let Move(_, x, y) = o {
-            if !x.is_finite() || !y.is_finite() || deploy && !inside(6 + s, x, y) {
+            if !x.is_finite()
+                || !y.is_finite()
+                || deploy && (if s == 0 { x > 280. } else { x < WIDTH - 280. })
+            {
                 return;
             }
             let u = &mut self.units[i];
             u.stop();
             u.house = None;
-            u.a = x.clamp(25., 3575.);
-            u.b = y.clamp(32., 1768.);
+            u.a = x.clamp(25., WIDTH - 25.);
+            u.b = y.clamp(32., HEIGHT - 32.);
             if deploy {
                 u.x = u.a;
                 u.y = u.b;
@@ -371,19 +410,27 @@ impl Game {
         } else {
             48
         };
-        self.order(d, 1, Buy(n, self.turn % 3));
+        let entry = (0..6)
+            .map(|i| (self.turn + i) % 6)
+            .find(|&l| self.owner[6 + l] == 1);
+        self.order(d, 1, Buy(n, entry.unwrap_or(4)));
         for i in 0..self.units.len() {
             let u = &self.units[i];
             if u.side != 1 || u.passenger != 0 {
                 continue;
             }
-            if u.bus() && u.x < 3050. {
+            if u.bus() && u.x < WIDTH - 850. {
                 self.unload(i);
             }
             let u = &self.units[i];
             if u.dist(u.a, u.b) > 3.
                 || u.cmd && (0..6).any(|j| inside(j, u.x, u.y) && self.owner[j] != 1)
             {
+                continue;
+            }
+            if u.cmd && entry.is_none() {
+                let (x, y, _) = POINTS[10];
+                self.order(d, 1, Move(u.id, x, y));
                 continue;
             }
             let Some(j) = (0..6).filter(|&j| self.owner[j] != 1).min_by_key(|&j| {
@@ -492,14 +539,35 @@ impl Game {
                 }
             }
             let dist = u.dist(u.a, u.b);
-            if dist > 0.1 {
-                let river =
-                    2250. - u.y * 0.5 + 32. * ((u.y - 900.) * std::f32::consts::PI / 290.).sin();
+            u.moving = dist > 0.1;
+            let rate = [3.5, 6., 1.35, 1.55, 2., 2.55, 2.2, 1.3][u.k()]
+                * (0.94 + 0.06 * (u.model % 3) as f32);
+            let dir = if u.moving {
+                (u.b - u.y).atan2(u.a - u.x)
+            } else {
+                if matches!(u.k(), 2 | 3) {
+                    u.yaw
+                } else {
+                    u.look
+                }
+            };
+            let diff = angle(dir - u.yaw);
+            u.yaw = angle(u.yaw + diff.clamp(-rate * dt, rate * dt));
+            u.bank += (diff.clamp(-1., 1.) - u.bank) * (dt * 5.).min(1.);
+            if u.moving {
+                u.look = dir;
+                let river = 3000. - u.y * 0.5
+                    + 32. * WORLD * ((u.y - 1200.) * std::f32::consts::PI / (290. * WORLD)).sin();
                 let slow = u.k() < 6
-                    && (u.x - river).abs() < 22.
-                    && !LANES.iter().any(|y| (u.y - y).abs() < 18.);
-                let step = (dt * c.speed * if slow { 0.32 } else { 1. } / dist).min(1.);
-                u.yaw = (u.b - u.y).atan2(u.a - u.x);
+                    && (u.x - river).abs() < 22. * WORLD
+                    && !LANES.iter().any(|y| (u.y - y).abs() < 18. * WORLD);
+                let step = (dt
+                    * c.speed
+                    * (1. - diff.abs() * 0.72).clamp(0., 1.)
+                    * if slow { 0.32 } else { 1. }
+                    / dist)
+                    .min(1.);
+
                 u.x += (u.a - u.x) * step;
                 u.y += (u.b - u.y) * step;
             }
@@ -535,7 +603,7 @@ impl Game {
                     let t = &mut self.units[k];
 
                     u.cool[j] = w.delay;
-                    u.yaw = (t.y - u.y).atan2(t.x - u.x);
+                    u.look = (t.y - u.y).atan2(t.x - u.x);
                     if repair {
                         t.hp = (t.hp + w.power).min(t.card(d).hp);
                     } else {
@@ -547,6 +615,8 @@ impl Game {
                     crate::fx::record(&mut self.cues, cue);
                 }
             }
+            let desired = angle(u.look - u.yaw);
+            u.swivel = angle(u.swivel + angle(desired - u.swivel).clamp(-2.2 * dt, 2.2 * dt));
             self.units[i] = u;
         }
         for i in 0..self.units.len() {
@@ -587,13 +657,13 @@ impl Game {
                 }
                 let a = (u.y - v.y).atan2(u.x - v.x);
                 let push = (16. - r) * 0.25;
-                u.x = (u.x + a.cos() * push).clamp(25., 3575.);
-                u.y = (u.y + a.sin() * push).clamp(32., 1768.);
-                v.x = (v.x - a.cos() * push).clamp(25., 3575.);
-                v.y = (v.y - a.sin() * push).clamp(32., 1768.);
+                u.x = (u.x + a.cos() * push).clamp(25., WIDTH - 25.);
+                u.y = (u.y + a.sin() * push).clamp(32., HEIGHT - 32.);
+                v.x = (v.x - a.cos() * push).clamp(25., WIDTH - 25.);
+                v.y = (v.y - a.sin() * push).clamp(32., HEIGHT - 32.);
             }
         }
-        for j in 0..6 {
+        for j in 0..POINTS.len() {
             let mut here = [false; 2];
             for u in &self.units {
                 if u.cmd && inside(j, u.x, u.y) {
@@ -611,7 +681,7 @@ impl Game {
                     self.owner[j] = -1;
                 }
             }
-            if !self.elimination && self.owner[j] >= 0 && here != [true, true] {
+            if j < 6 && !self.elimination && self.owner[j] >= 0 && here != [true, true] {
                 self.scores[self.owner[j] as usize] += dt * value(j);
             }
         }

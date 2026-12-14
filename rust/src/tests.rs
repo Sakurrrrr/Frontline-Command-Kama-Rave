@@ -21,7 +21,7 @@ fn game() -> Game {
 fn catalog() {
     let d = data();
     assert_eq!(d.cards.len(), 337);
-    assert_eq!(d.quarters.len(), 48);
+    assert_eq!(d.quarters.len(), QUARTERS);
     for p in presets() {
         assert!(valid(&p));
     }
@@ -30,7 +30,7 @@ fn catalog() {
     for c in &d.cards {
         assert!(!c.name.is_empty() && c.hp > 0. && c.slots.len() <= 3 && !c.slots.is_empty());
     }
-    for i in 0..8 {
+    for i in 0..POINTS.len() {
         assert!(game::inside(i, POINTS[i].0, POINTS[i].1));
     }
 }
@@ -53,13 +53,13 @@ fn transport() {
     }
     assert_eq!(g.units[index].passenger, p.passenger);
     g.order(d, 0, Order::Unload(p.passenger));
-    g.units[index].x = d.quarters[0][0] + 24.;
-    g.units[index].y = d.quarters[0][1];
-    g.order(d, 0, Order::Enter(p.id, 0));
+    g.units[index].x = d.quarters[QUARTERS - 1][0] + 24.;
+    g.units[index].y = d.quarters[QUARTERS - 1][1];
+    g.order(d, 0, Order::Enter(p.id, QUARTERS - 1));
     for _ in 0..60 {
         g.step(d, 0.05, false);
     }
-    assert_eq!(g.units[index].house, Some(0));
+    assert_eq!(g.units[index].house, Some(QUARTERS - 1));
     g.order(d, 0, Order::Move(p.id, 123., 123.));
     assert!(g.units[index].house.is_none());
 }
@@ -92,7 +92,7 @@ fn switches() {
     g.units.retain(|v| v.k() == 2);
     let t = &mut g.units[1];
     t.x = 100.;
-    t.y = 900.;
+    t.y = LANES[1];
     t.stop();
     for i in 0..3 {
         g.order(d, 0, Order::Toggle(g.units[0].id, i));
@@ -162,4 +162,80 @@ fn wreck_visibility_and_lifetime() {
     assert!(g.cues[0].vehicle(1).unwrap().4);
     fx::advance(&mut g.cues, 6.6);
     assert!(g.cues.is_empty());
+}
+
+#[test]
+fn neutral_reinforcements() {
+    let d = data();
+    let mut g = game();
+    for _ in 0..150 {
+        g.step(d, 0.05, false);
+    }
+    assert_eq!(g.owner, [-1; 12]);
+    let unit = g.decks[0][0];
+    let initial = (g.cash[0], g.count(0));
+    g.order(d, 0, Order::Buy(unit, 1));
+    assert_eq!(initial, (g.cash[0], g.count(0)));
+    let pos = POINTS[7];
+    for cmd in [false, true] {
+        let u = g
+            .units
+            .iter_mut()
+            .find(|u| u.side == 0 && u.cmd == cmd && u.passenger == 0)
+            .unwrap();
+        u.x = pos.0;
+        u.y = pos.1;
+        u.stop();
+        for _ in 0..125 {
+            g.step(d, 0.05, false);
+        }
+        assert_eq!(g.owner[7], if cmd { 0 } else { -1 });
+    }
+    assert_eq!(g.scores, [0., 0.]);
+    assert!(!g.can_buy(1, unit, 1) && !g.can_buy(0, unit, 2));
+    g.order(d, 0, Order::Buy(unit, 1));
+    assert!(g.count(0) > initial.1);
+    let u = g.units.last().unwrap();
+    assert!(game::inside(7, u.x, u.y));
+}
+#[test]
+fn steering_and_squads() {
+    let mut g = game();
+    g.units.retain(|v| v.side == 0 && v.k() == 2);
+    let u = &mut g.units[0];
+    u.a = u.x;
+    u.b = u.y + 200.;
+    g.step(data(), 0.05, false);
+    assert!((0.01..0.15).contains(&g.units[0].yaw));
+    for _ in 0..45 {
+        g.step(data(), 0.05, false);
+    }
+    assert!((g.units[0].yaw - std::f32::consts::FRAC_PI_2).abs() < 0.01);
+    for army in 0..7 {
+        let n: Vec<_> = [3, 4, 5, 27, 28, 29].map(|i| squad(army * 48 + i)).to_vec();
+        assert_eq!(n, [10, 11, 12, 13, 14, 15]);
+    }
+}
+#[test]
+fn ai_opens_route() {
+    let mut g = game();
+    for _ in 0..550 {
+        g.step(data(), 0.05, true);
+    }
+    assert_eq!(g.owner[10], 1);
+}
+
+#[test]
+fn all_model_variants() {
+    let (_, g) = Data::load();
+    for (model, s) in g.models.iter().skip(9).enumerate() {
+        let kit = scene::kit(model, s);
+        assert!(!kit.faces.is_empty() && kit.points.iter().all(|p| p.is_finite()));
+        if matches!(model % 24 / 3, 2 | 3) {
+            let a = scene::assembly(s, false);
+            let b = scene::assembly(s, true);
+            assert!(!a.faces.is_empty() && !b.faces.is_empty());
+            assert_eq!(a.faces.len() + b.faces.len(), s.faces.len());
+        }
+    }
 }

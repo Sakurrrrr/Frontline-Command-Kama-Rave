@@ -4,6 +4,7 @@ mod fx;
 mod game;
 mod net;
 mod render;
+mod scene;
 mod ui;
 use bevy::{
     input::mouse::{MouseMotion, MouseWheel},
@@ -27,20 +28,20 @@ struct Eye {
 impl Eye {
     fn overview() -> Self {
         Self {
-            x: 2060.,
-            y: 900.,
+            x: 2400.,
+            y: 1200.,
             yaw: 0.,
             pitch: 1.41,
-            dist: 2900.,
+            dist: 3870.,
         }
     }
     fn home(s: usize) -> Self {
         Self {
-            x: if s == 0 { 460. } else { 3140. },
-            y: 900.,
+            x: if s == 0 { 610. } else { 4190. },
+            y: 1200.,
             yaw: if s == 0 { 1.57 } else { -1.57 },
             pitch: 0.93,
-            dist: 1430.,
+            dist: 1900.,
         }
     }
     fn target(&self, d: &Data) -> Vec3 {
@@ -100,8 +101,8 @@ impl State {
     fn new() -> Self {
         Self {
             eye: Eye {
-                x: 1835.,
-                y: 865.,
+                x: 2447.,
+                y: 1153.,
                 dist: 580.,
                 pitch: 0.73,
                 yaw: -0.68,
@@ -306,15 +307,15 @@ fn control(
                 let k = s.inspect % 24 / 3;
                 s.eye = Eye {
                     x: 84.,
-                    y: 906.,
+                    y: 1206.,
                     dist: if k >= 6 { 45. } else { 23. },
                     pitch: 0.39,
                     yaw: 0.,
                 };
             } else {
                 s.eye = Eye {
-                    x: 1835.,
-                    y: 865.,
+                    x: 2447.,
+                    y: 1153.,
                     dist: 580.,
                     pitch: 0.73,
                     yaw: -0.68,
@@ -354,7 +355,7 @@ fn control(
             s.selected.insert(5);
             s.eye = Eye {
                 x: 105.,
-                y: 900.,
+                y: 1200.,
                 dist: 69.,
                 pitch: 0.41,
                 yaw: 0.4,
@@ -370,7 +371,7 @@ fn control(
             s.paused = true;
             s.eye = Eye {
                 x: 128.,
-                y: 900.,
+                y: 1200.,
                 dist: 59.,
                 pitch: 0.31,
                 yaw: 0.28,
@@ -379,7 +380,7 @@ fn control(
             g.units.retain(|v| v.k() == 2);
             for u in &mut g.units {
                 u.x = if u.side == 0 { 108. } else { 148. };
-                u.y = 900.;
+                u.y = 1200.;
                 u.stop();
                 u.cool = [0.; 3];
                 if u.side == 1 {
@@ -399,7 +400,46 @@ fn control(
                     .observe(save_to_disk(name));
             }
         }
-        if s.frame >= 260 {
+        if s.frame == 245 {
+            s.eye = Eye {
+                x: 132.,
+                y: 1200.,
+                dist: 27.,
+                pitch: 0.44,
+                yaw: -0.74,
+            };
+            let g = s.game.as_mut().unwrap();
+            g.cues.clear();
+            g.units.truncate(1);
+            let u = &mut g.units[0];
+            u.id = 500;
+            u.model = 29;
+            u.x = 132.;
+            u.y = 1200.;
+            u.a = 240.;
+            u.b = 1200.;
+            u.moving = true;
+        }
+        if s.frame >= 245 {
+            s.game.as_mut().unwrap().time -= 1. / 60.;
+        }
+        if s.frame == 275 {
+            s.eye = Eye {
+                x: 395.,
+                y: 1294.,
+                dist: 152.,
+                pitch: 0.51,
+                yaw: -0.54,
+            };
+        }
+        for (frame, name) in [(265, "squad.png"), (299, "site.png")] {
+            if s.frame == frame {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(name));
+            }
+        }
+        if s.frame >= 320 {
             exit.send(AppExit::Success);
         }
     }

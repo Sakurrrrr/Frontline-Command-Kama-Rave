@@ -104,7 +104,7 @@ pub fn setup(
     for j in 0..121 {
         for i in 0..241 {
             let n = j * 241 + i;
-            pos.push([i as f32 * 15., d.ground[n], j as f32 * 15.]);
+            pos.push([i as f32 * 20., d.ground[n], j as f32 * 20.]);
             uv.push([i as f32 / 240., j as f32 / 120.]);
             let v = (1. + (d.ground[n] - d.ground[n.saturating_sub(1)]) * 0.06).clamp(0.65, 1.2);
             colors.push([v, v, v, 1.]);
@@ -161,8 +161,21 @@ pub fn setup(
     commands.spawn((Mesh3d(meshes.add(ground)), MeshMaterial3d(terrain)));
     let (mut pts, mut cols) = (vec![], vec![]);
     for &(x, y) in &[(2090., 320.), (1800., 900.), (1510., 1480.)] {
-        add_shape(&g.scenery[18], &mut pts, &mut cols, Vec3::new(x, 0., y), 1.);
+        add_shape(
+            &g.scenery[18],
+            &mut pts,
+            &mut cols,
+            Vec3::new(x * WORLD, 0., y * WORLD),
+            WORLD,
+        );
     }
+    add_shape(
+        &crate::scene::sites(&d),
+        &mut pts,
+        &mut cols,
+        Vec3::ZERO,
+        1.,
+    );
     for road in &g.roads {
         add_shape(road, &mut pts, &mut cols, Vec3::ZERO, 1.);
     }
@@ -175,10 +188,10 @@ pub fn setup(
         }
     }
     for (x, y, dx, dy, count) in [
-        (0., 0., 15., 0., 240),
-        (0., 1800., 15., 0., 240),
-        (0., 0., 0., 15., 120),
-        (3600., 0., 0., 15., 120),
+        (0., 0., 20., 0., 240),
+        (0., HEIGHT, 20., 0., 240),
+        (0., 0., 0., 20., 120),
+        (WIDTH, 0., 0., 20., 120),
     ] {
         for i in 0..count {
             for (k, bottom) in [
@@ -294,10 +307,28 @@ pub fn setup(
 impl Art {
     fn model(&mut self, model: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
         if !self.cache.contains_key(&model) {
-            let shape = &self.models[model];
+            let generated;
+            let shape = if model >= 3000 {
+                generated = crate::scene::distant_squad(model - 3000);
+                &generated
+            } else if model >= 1000 {
+                generated = crate::scene::assembly(&self.models[model % 1000], model >= 2000);
+                &generated
+            } else {
+                &self.models[model]
+            };
             let mut v = vec![];
             let mut c = vec![];
             add_shape(shape, &mut v, &mut c, Vec3::ZERO, 1.);
+            if model >= 9 && model < 2000 {
+                add_shape(
+                    &crate::scene::kit(model % 1000 - 9, shape),
+                    &mut v,
+                    &mut c,
+                    Vec3::ZERO,
+                    1.,
+                );
+            }
             let uv: Vec<[f32; 2]> = v
                 .iter()
                 .map(|p| [(p[0] + p[1] * 0.55) / 17., (p[2] + p[1] * 0.82) / 17.])
@@ -373,7 +404,7 @@ pub fn draw(
         u.model = s.army * 48 + s.inspect;
         u.id = 100000 + u.model as u32;
         u.x = 84. + s.eye.dist * 0.4;
-        u.y = 900.;
+        u.y = 1200.;
         u.a = u.x;
         u.b = u.y;
         u.yaw = clock.elapsed_secs() * 0.32;
@@ -446,40 +477,86 @@ pub fn draw(
                     .with_rotation(rot * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
                     .with_scale(Vec3::new(w, h, 1.))
             };
+            let t = -game.time + u.id as f32 * 0.77;
+            let motion = if u.moving { 1. } else { 0. };
             if k == 1 {
-                for j in 0..5 {
-                    let q = j as f32 - 2.;
-                    let mut p = point + rot * Vec3::new(-q.abs() * 1.55, 0., q * 2.55);
+                let n = squad(u.model);
+                if !s.edit
+                    && point.distance(s.eye.transform(&d).translation)
+                        > if s.low { 155. } else { 335. }
+                {
+                    part(
+                        90,
+                        3000 + n,
+                        Transform::from_translation(point).with_rotation(rot),
+                    );
+                    continue;
+                }
+                for j in 0..n {
+                    let (x, z) = crate::scene::formation(j, n);
+                    let phase = t * 12. + j as f32 * 2.43;
+                    let mut p = point + rot * Vec3::new(x, 0., z);
                     p.y = d.height(p.x, p.z);
-                    part(j * 4, 9 + u.model, at(p));
-                    part(j * 4 + 1, usize::MAX, shade(p, 0.9, 0.5));
+                    let stride = motion * phase.sin();
+                    let facing =
+                        rot * Quat::from_rotation_y((t * 1.35 + j as f32 * 3.71).sin() * 0.16);
+                    let mut torso = at(p);
+                    torso.translation.y += stride.abs() * 0.075 + 0.016 * (phase * 0.22).sin();
+                    torso.rotation = facing
+                        * Quat::from_rotation_z(-0.09 * motion)
+                        * Quat::from_rotation_x(stride * 0.045);
+                    let id = j as i32 * 4;
+                    part(id, 9 + u.model, torso);
+                    part(id + 1, usize::MAX, shade(p, 0.86, 0.47));
                     for b in 0..2 {
                         let side = b as f32 * 2. - 1.;
-                        let mut leg = at(p + rot * Vec3::Z * side * scale * 0.43);
-                        if u.dist(u.a, u.b) > 1. {
-                            let swing = (game.time * 13. + q).sin() * side * 0.29;
-                            leg.rotation = rot * Quat::from_rotation_z(swing);
-                            leg.translation += rot * Vec3::X * swing;
-                        }
-                        part(j * 4 + 2 + b, 2 + game.armies[u.side], leg);
+                        let hip = Vec3::Y * 3.18 * scale;
+                        let mut leg = at(p + facing * Vec3::Z * side * scale * 0.43);
+                        leg.rotation = facing * Quat::from_rotation_z(stride * side * 0.55);
+                        leg.translation += hip - leg.rotation * hip;
+                        part(id + 2 + b, 2 + game.armies[u.side], leg);
                     }
                 }
             } else {
-                let p = point + Vec3::Y * if s.edit && u.k() >= 6 { 2. } else { u.lift() };
+                let mut p = point + Vec3::Y * if s.edit && k >= 6 { 2. } else { u.lift() };
+                if k >= 6 {
+                    p.y += (t * 1.72).sin() * if k == 6 { 0.52 } else { 0.18 };
+                }
                 let mut body = at(p);
                 if k < 6 {
                     let delta = rot * Vec3::X * 4.;
                     let slope = (d.height(p.x + delta.x, p.z + delta.z)
                         - d.height(p.x - delta.x, p.z - delta.z))
                         / 8.;
-                    body.rotation *= Quat::from_rotation_z(slope.atan());
                     let across = rot * Vec3::Z * 2.;
                     let roll = (d.height(p.x + across.x, p.z + across.z)
                         - d.height(p.x - across.x, p.z - across.z))
                         / 4.;
-                    body.rotation *= Quat::from_rotation_x(-roll.atan());
+                    let bounce = (t * (9. + (u.model % 3) as f32)).sin() * motion;
+                    body.translation.y += bounce.abs() * 0.046;
+                    body.rotation *= Quat::from_rotation_z(slope.atan() + bounce * 0.009)
+                        * Quat::from_rotation_x(
+                            -roll.atan() + u.bank * if k == 2 { 0.022 } else { 0.058 },
+                        );
+                } else {
+                    body.rotation *= Quat::from_rotation_x(
+                        u.bank * if k == 7 { 0.68 } else { 0.27 } + 0.024 * (t * 1.6).sin(),
+                    ) * Quat::from_rotation_z(if k == 6 {
+                        -0.10 * motion
+                    } else {
+                        0.045 * motion
+                    });
                 }
-                part(0, 9 + u.model, body);
+                if matches!(k, 2 | 3) {
+                    part(0, 1009 + u.model, body);
+                    let mut top = body;
+                    top.rotation *= Quat::from_rotation_y(
+                        -u.swivel + if s.edit { (t * 0.84).sin() * 0.53 } else { 0. },
+                    );
+                    part(3, 2009 + u.model, top);
+                } else {
+                    part(0, 9 + u.model, body);
+                }
                 part(1, usize::MAX, shade(point, 12. * scale, 6. * scale));
                 if u.cmd {
                     part(2, 1, body);
@@ -491,8 +568,8 @@ pub fn draw(
                     part(
                         2,
                         0,
-                        at(p + rot * Vec3::new(-0.5, h, 0.) * scale)
-                            .with_rotation(Quat::from_rotation_y(game.time * 13.)),
+                        at(p + body.rotation * Vec3::new(-0.5, h, 0.) * scale)
+                            .with_rotation(body.rotation * Quat::from_rotation_y(t * 19.)),
                     );
                 }
             }
@@ -540,9 +617,9 @@ pub fn grass(
     };
     let mut v = vec![];
     let mut c = vec![];
-    for y in (j * 24 - 90).max(0)..(j * 24 + 90).min(1800) {
-        for x in (i * 24 - 90).max(0)..(i * 24 + 90).min(3600) {
-            let id = (y * 3600 + x) as u32;
+    for y in (j * 24 - 90).max(0)..(j * 24 + 90).min(HEIGHT as i32) {
+        for x in (i * 24 - 90).max(0)..(i * 24 + 90).min(WIDTH as i32) {
+            let id = (y as f32 / WORLD) as u32 * 3600 + (x as f32 / WORLD) as u32;
             let [r, g, b] = grass.pixels[id as usize];
             if b >= g || r > g.saturating_add(12) || g < 65 || crate::fx::hash(id) < 0.48 {
                 continue;

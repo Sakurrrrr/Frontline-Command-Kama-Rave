@@ -21,7 +21,7 @@ pub struct Link {
     rx: Mutex<Receiver<Result<Message, String>>>,
 }
 const PORT: u16 = 38471;
-const PROTOCOL: u32 = 0x03000000;
+const PROTOCOL: u32 = 0x04000000;
 fn packet(t: &mut TcpStream, m: &Message) -> io::Result<()> {
     let b = bincode::options()
         .serialize(m)
@@ -107,7 +107,11 @@ impl Link {
                                     u.side < 2
                                         && u.model < 336
                                         && (!u.included || u.k() == 5)
-                                        && u.house.is_none_or(|j| j < 48)
+                                        && u.house.is_none_or(|j| j < crate::data::QUARTERS)
+                                        && u.yaw.is_finite()
+                                        && u.swivel.is_finite()
+                                        && u.bank.is_finite()
+                                        && u.look.is_finite()
                                         && u.x.is_finite()
                                         && u.y.is_finite()
                                 }) => {}
