@@ -32,7 +32,7 @@ fn head(ui: &mut Ui, t: &str) {
     ui.label(Text::new(t).size(12.).strong().color(MINT));
 }
 fn title(ui: &mut Ui) {
-    head(ui, "F C    /    0 5       •       K A M A   R A V E");
+    head(ui, "F C    /    0 6       •       K A M A   R A V E");
     ui.label(
         Text::new("FRONTLINE COMMAND")
             .size(28.)
@@ -519,7 +519,10 @@ pub fn battle(
                 .position(|q| (q[0] - pos.x).abs() < 17. && (q[1] - pos.y).abs() < 16.);
             if hover.is_none() {
                 hover = d.quarters.iter().position(|q| {
-                    point(q[0], q[1], 5.).is_some_and(|p| p.distance(cursor) < 12000. / s.eye.dist)
+                    (q[0] - pos.x).abs() < 130.
+                        && (q[1] - pos.y).abs() < 130.
+                        && point(q[0], q[1], 5.)
+                            .is_some_and(|p| p.distance(cursor) < 12000. / s.eye.dist)
                 });
             }
         }

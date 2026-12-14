@@ -60,6 +60,8 @@ fn shape_mesh(s: &Shape) -> Mesh {
 }
 #[derive(Component)]
 pub struct Terrain;
+#[derive(Component)]
+pub struct Neighborhood(Vec2);
 pub fn setup(
     old: Option<Res<Data>>,
     s: Res<State>,
@@ -80,8 +82,10 @@ pub fn setup(
         commands.entity(*e).despawn();
     }
     let (d, g) = crate::maps::load(s.map);
-    let dx = d.width / 240.;
-    let dy = d.height / 120.;
+    let nx = d.grid();
+    let ny = nx / 2;
+    let dx = d.width / nx as f32;
+    let dy = d.height / ny as f32;
     let use_gpu = RenderAssetUsages::RENDER_WORLD;
     commands.insert_resource(Meadow {
         pixels: g
@@ -94,8 +98,8 @@ pub fn setup(
     });
     let tex = images.add(Image::new(
         Extent3d {
-            width: 3600,
-            height: 1800,
+            width: d.pixels() as u32,
+            height: (d.pixels() / 2) as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -118,16 +122,17 @@ pub fn setup(
     let mut uv = Vec::new();
     let mut idx = Vec::new();
     let mut colors = vec![];
-    for j in 0..121 {
-        for i in 0..241 {
-            let n = j * 241 + i;
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let n = j * (nx + 1) + i;
             pos.push([i as f32 * dx, d.ground[n], j as f32 * dy]);
-            uv.push([i as f32 / 240., j as f32 / 120.]);
+            uv.push([i as f32 / nx as f32, j as f32 / ny as f32]);
             let v = (1. + (d.ground[n] - d.ground[n.saturating_sub(1)]) * 0.06).clamp(0.65, 1.2);
             colors.push([v, v, v, 1.]);
             let k = n as u32;
-            if i < 240 && j < 120 {
-                idx.extend([k, k + 242, k + 1, k, k + 241, k + 242]);
+            if i < nx && j < ny {
+                let next = k + nx as u32 + 1;
+                idx.extend([k, next + 1, k + 1, k, next, next + 1]);
             }
         }
     }
@@ -196,6 +201,9 @@ pub fn setup(
             1.,
         );
     } else {
+        if d.map == 1 {
+            add_shape(&crate::scene::park(&d), &mut pts, &mut cols, Vec3::ZERO, 1.);
+        }
         let mut blocks: HashMap<(i32, i32), Vec<_>> = HashMap::new();
         for &home in &d.homes {
             blocks
@@ -203,8 +211,15 @@ pub fn setup(
                 .or_default()
                 .push(home);
         }
-        for group in blocks.values() {
-            let mesh = shape_mesh(&crate::scene::village(&d, group));
+        for (&(gx, gy), group) in &blocks {
+            let trim = shape_mesh(&crate::scene::village(&d, group, true));
+            commands.spawn((
+                Terrain,
+                Neighborhood(Vec2::new(gx as f32 * 400. + 200., gy as f32 * 400. + 200.)),
+                Mesh3d(meshes.add(trim)),
+                MeshMaterial3d(paint.clone()),
+            ));
+            let mesh = shape_mesh(&crate::scene::village(&d, group, false));
             commands.spawn((
                 Terrain,
                 Mesh3d(meshes.add(mesh)),
@@ -224,10 +239,10 @@ pub fn setup(
         }
     }
     for (x, y, dx, dy, count) in [
-        (0., 0., dx, 0., 240),
-        (0., d.height, dx, 0., 240),
-        (0., 0., 0., dy, 120),
-        (d.width, 0., 0., dy, 120),
+        (0., 0., dx, 0., nx),
+        (0., d.height, dx, 0., nx),
+        (0., 0., 0., dy, ny),
+        (d.width, 0., 0., dy, ny),
     ] {
         for i in 0..count {
             for (k, bottom) in [
@@ -392,9 +407,19 @@ pub fn draw(
     mut art: ResMut<Art>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut parts: Query<(Entity, &Part, &mut Transform)>,
+    mut last_patch: Local<Option<(i32, i32, i32)>>,
     mut forest: Local<HashMap<usize, Entity>>,
+    mut yards: Query<(&Neighborhood, &mut Visibility), Without<Detail>>,
     mut detail: Query<&mut Visibility, With<Detail>>,
 ) {
+    for (block, mut v) in &mut yards {
+        let near = block.0.distance(Vec2::new(s.eye.x, s.eye.y)) < if s.low { 480. } else { 850. };
+        *v = if near && s.eye.dist < 1150. {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
     *detail.single_mut() = if s.eye.dist < 310. && !s.low {
         Visibility::Visible
     } else {
@@ -411,24 +436,32 @@ pub fn draw(
     } else {
         (s.eye.dist * 1.35 + 235.).min(if s.low { 360. } else { 1050. })
     };
-    for (i, t) in art.trees.iter().enumerate() {
-        let close = radius > 0.
-            && (t.pos.x - s.eye.x).powi(2) + (t.pos.z - s.eye.y).powi(2) < radius * radius;
-        if close && !forest.contains_key(&i) {
-            let id = commands
-                .spawn((
-                    Mesh3d(art.tree[t.kind].clone()),
-                    MeshMaterial3d(art.paint.clone()),
-                    Transform::from_translation(t.pos)
-                        .with_scale(Vec3::splat(t.size))
-                        .with_rotation(Quat::from_rotation_y(i as f32 * 1.37)),
-                    Wood,
-                ))
-                .id();
-            forest.insert(i, id);
-        } else if !close {
-            if let Some(e) = forest.remove(&i) {
-                commands.entity(e).despawn();
+    let patch = (
+        (s.eye.x / 18.) as i32,
+        (s.eye.y / 18.) as i32,
+        (radius / 15.) as i32,
+    );
+    if d.is_changed() || *last_patch != Some(patch) {
+        *last_patch = Some(patch);
+        for (i, t) in art.trees.iter().enumerate() {
+            let close = radius > 0.
+                && (t.pos.x - s.eye.x).powi(2) + (t.pos.z - s.eye.y).powi(2) < radius * radius;
+            if close && !forest.contains_key(&i) {
+                let id = commands
+                    .spawn((
+                        Mesh3d(art.tree[t.kind].clone()),
+                        MeshMaterial3d(art.paint.clone()),
+                        Transform::from_translation(t.pos)
+                            .with_scale(Vec3::splat(t.size))
+                            .with_rotation(Quat::from_rotation_y(i as f32 * 1.37)),
+                        Wood,
+                    ))
+                    .id();
+                forest.insert(i, id);
+            } else if !close {
+                if let Some(e) = forest.remove(&i) {
+                    commands.entity(e).despawn();
+                }
             }
         }
     }

@@ -205,7 +205,7 @@ impl Game {
                     && (d.surface[d.index(x, y)] == 6
                         || d.homes
                             .iter()
-                            .any(|&(a, b, _, _)| (x - a).abs() < 17. && (y - b).abs() < 14.)))
+                            .any(|&(a, b, ..)| (x - a).abs() < 17. && (y - b).abs() < 14.)))
             {
                 continue;
             }

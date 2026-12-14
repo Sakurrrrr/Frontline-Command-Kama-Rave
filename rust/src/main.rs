@@ -453,6 +453,20 @@ fn control(
                     .observe(save_to_disk(name));
             }
         }
+        if s.frame == 372 {
+            s.eye = Eye {
+                x: 8212.,
+                y: 1950.,
+                dist: 260.,
+                pitch: 0.96,
+                yaw: 0.12,
+            };
+        }
+        if s.frame == 379 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk("park.png"));
+        }
         if s.frame == 310 || s.frame == 380 {
             s.reset();
             s.map = if s.frame == 310 { 1 } else { 2 };
@@ -463,7 +477,7 @@ fn control(
         }
         if s.frame == 348 || s.frame == 418 {
             let (x, y, _) = d.points[if d.map == 1 { 2 } else { 3 }];
-            let &(x, y, _, _) = d
+            let &(x, y, ..) = d
                 .homes
                 .iter()
                 .min_by_key(|h| ((h.0 - x).hypot(h.1 - y)) as i32)

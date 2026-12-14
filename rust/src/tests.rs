@@ -259,6 +259,15 @@ fn regional_maps() {
     for id in 1..=2 {
         let (d, _) = maps::load(id);
         assert!(d.width > WIDTH && d.height > HEIGHT);
+        assert_eq!(d.surface.len(), d.pixels() * d.pixels() / 2);
+        assert_eq!(d.ground.len(), (d.grid() + 1) * (d.grid() / 2 + 1));
+        assert_eq!(d.index(d.width, d.height), d.surface.len() - 1);
+        assert!(d.height(d.width, d.height).is_finite());
+        if id == 1 {
+            assert!(d.homes.len() > 8000);
+            assert!(d.surface.contains(&9));
+            assert!(d.homes.iter().filter(|h| h.4[0] > 0).count() > 4000);
+        }
         assert!(d.homes.len() > 900 && d.homes.len() == d.quarters.len());
         assert!(d.ground.iter().all(|v| v.is_finite() && *v >= 0.));
         assert_eq!(d.mini.len(), 360 * 180 * 3);

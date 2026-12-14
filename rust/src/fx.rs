@@ -84,7 +84,7 @@ impl Cue {
         self.from
             .iter()
             .chain(&self.to)
-            .all(|n| n.is_finite() && n.abs() < 10000.)
+            .all(|n| n.is_finite() && n.abs() < 12000.)
             && (0.0..=7.).contains(&self.age)
             && (0.05..=0.32).contains(&self.flight)
             && (0.4..=1.6).contains(&self.size)

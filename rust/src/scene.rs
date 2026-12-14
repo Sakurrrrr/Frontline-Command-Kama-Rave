@@ -56,63 +56,104 @@ impl Builder {
         }
     }
 }
-// Batch neighbouring houses into one mesh for frustum culling.
-pub fn village(d: &Data, houses: &[(f32, f32, f32, u8)]) -> Shape {
+pub fn park(d: &Data) -> Shape {
     let mut b = Builder {
         origin: Vec3::ZERO,
         mesh: empty(),
     };
-    for &(x, y, angle, kind) in houses {
+    for z in [958., 994.] {
+        for x in [3863., 3886., 3914.] {
+            let x = x * d.width / d.pixels() as f32;
+            let y = z * 2. * d.height / d.pixels() as f32;
+            b.origin = Vec3::new(x, d.height(x, y), y);
+            b.block([0., 0.55, 0.], [3.6, 0.18, 0.78], 0x925b31);
+            b.block([0., 1.05, 0.37], [3.6, 0.65, 0.14], 0x855536);
+            for side in [-1., 1.] {
+                b.block([side * 1.35, 0.27, 0.], [0.2, 0.68, 0.7], 0x3e4543);
+            }
+            b.block([3.2, 2., 0.], [0.16, 4.2, 0.16], 0x363936);
+            b.block([3.2, 4.25, 0.], [0.55, 0.6, 0.55], 0xf4dd9e);
+            b.block([3.2, 4.61, 0.], [0.73, 0.14, 0.73], 0x303935);
+        }
+    }
+    b.mesh
+}
+// Batch neighbouring houses into one mesh for frustum culling.
+pub fn village(d: &Data, houses: &[Home], trim: bool) -> Shape {
+    let mut b = Builder {
+        origin: Vec3::ZERO,
+        mesh: empty(),
+    };
+    for &(x, y, angle, kind, dims) in houses {
         let seed = (x as usize * 113 + y as usize) % 41;
-        let (w, h, z) = match kind {
-            0 => (9., 3.2, 6.),
-            1 => (13., 4.1, 8.),
-            _ => (26., 6., 13.),
+        let (w, h, z) = if dims[0] > 0 {
+            let z = (dims[1] as f32).min(dims[0] as f32 * 0.94);
+            (dims[0] as f32, (dims[2] as f32 - z * 0.17).max(3.), z)
+        } else {
+            match kind {
+                0 => (9., 3.2, 6.),
+                1 => (13., 4.1, 8.),
+                _ => (26., 6., 13.),
+            }
         };
         let start = b.mesh.points.len();
         let wall = [0xbca88d, 0xc0b895, 0x96674e, 0x91968a][seed % 4];
         let roof = [0x903f32, 0x405e56, 0x556a79, 0x777470, 0x794b3a][seed % 5];
-        b.block([0., h / 2. - 1., 0.], [w, h + 2., z], wall);
-        for side in [-1., 1.] {
-            let begin = b.mesh.points.len();
-            b.block([0., h, side * z / 4.], [w + 1., 0.4, z * 0.57], roof);
-            for p in &mut b.mesh.points[begin..] {
-                p.y += (z * 0.5 - p.z.abs()) * 0.49;
-            }
-            if kind == 2 {
-                for j in [-7., 0., 7.] {
-                    b.block([j, 2.1, side * (z / 2. + 0.08)], [5., 4.4, 0.2], 0x434d52);
+        if !trim {
+            b.block([0., h / 2. - 1., 0.], [w, h + 2., z], wall);
+            for side in [-1., 1.] {
+                let begin = b.mesh.points.len();
+                b.block([0., h, side * z / 4.], [w + 1., 0.4, z * 0.57], roof);
+                for p in &mut b.mesh.points[begin..] {
+                    p.y += (z * 0.5 - p.z.abs()) * 0.49;
                 }
-            } else {
-                for j in [-0.31, 0.31] {
-                    b.block(
-                        [j * w, h * 0.59, side * (z / 2. + 0.06)],
-                        [1.65, 1.3, 0.14],
-                        0x344953,
-                    );
+                let i = b.mesh.points.len();
+                for (py, pz) in [(h, -z * 0.5), (h, z * 0.5), (h + z * 0.245, 0.)] {
+                    b.mesh.points.push(Vec3::new(side * w * 0.5, py, pz));
                 }
-            }
-        }
-        if kind < 2 {
-            b.block([0., 1.16, z / 2. + 0.07], [1.35, 2.4, 0.2], 0x553f30);
-            b.block([-w * 0.29, h + 0.9, -1.], [0.8, 2.8, 0.8], 0x6d5549);
-            b.block([w * 0.69, 0.36, 0.], [0.16, 1.6, z * 1.7], 0x71664d);
-            if seed % 3 == 0 {
-                b.block([-w * 0.78, 1., -3.], [3.6, 2.8, 4.], 0x786750);
-                b.block([-w * 0.78, 2.5, -3.], [4., 0.3, 4.4], roof);
-            }
-        }
-        if kind == 2 {
-            if seed % 3 == 0 {
-                b.drum(-7., 0., -11., 3.4, 10., 0x969a93);
-                b.drum(-7., 10., -11., 3.65, 0.5, 0x535f60);
-            } else {
-                b.block([0., h + 3., 0.], [15., 1.4, 2.4], 0x526266);
+                b.mesh.faces.push([i, i + 1, i + 2, wall]);
             }
         } else {
-            b.block([0., 2.74, z * 0.5 + 0.65], [2.5, 0.19, 1.58], roof);
-            b.block([0., 0.1, z * 0.5 + 0.68], [2.3, 0.45, 1.5], 0x817e73);
-            b.block([0., 0.32, -z * 0.85], [w * 1.4, 1.65, 0.15], 0x70624f);
+            for side in [-1., 1.] {
+                if kind == 2 {
+                    for j in [-w * 0.30, 0., w * 0.30] {
+                        b.block(
+                            [j, 2.1, side * (z / 2. + 0.08)],
+                            [(w * 0.24).min(5.), (h * 0.8).min(4.4), 0.2],
+                            0x434d52,
+                        );
+                    }
+                } else {
+                    for j in [-0.31, 0.31] {
+                        b.block(
+                            [j * w, h * 0.59, side * (z / 2. + 0.06)],
+                            [1.65, 1.3, 0.14],
+                            0x344953,
+                        );
+                    }
+                }
+            }
+            if kind < 2 {
+                b.block([0., 1.16, z / 2. + 0.07], [1.35, 2.4, 0.2], 0x553f30);
+                b.block([-w * 0.29, h + 0.9, -1.], [0.8, 2.8, 0.8], 0x6d5549);
+                b.block([w * 0.69, 0.36, 0.], [0.16, 1.6, z * 1.7], 0x71664d);
+                if seed % 3 == 0 {
+                    b.block([-w * 0.78, 1., -3.], [3.6, 2.8, 4.], 0x786750);
+                    b.block([-w * 0.78, 2.5, -3.], [4., 0.3, 4.4], roof);
+                }
+            }
+            if kind == 2 {
+                if seed % 3 == 0 {
+                    b.drum(-w * 0.25, 0., -z * 0.5 - 4., 3.4, 10., 0x969a93);
+                    b.drum(-w * 0.25, 10., -z * 0.5 - 4., 3.65, 0.5, 0x535f60);
+                } else {
+                    b.block([0., h + z * 0.235, 0.], [w * 0.56, 1.4, 2.4], 0x526266);
+                }
+            } else {
+                b.block([0., 2.74, z * 0.5 + 0.65], [2.5, 0.19, 1.58], roof);
+                b.block([0., 0.1, z * 0.5 + 0.68], [2.3, 0.45, 1.5], 0x817e73);
+                b.block([0., 0.32, -z * 0.85], [w * 1.4, 1.65, 0.15], 0x70624f);
+            }
         }
         let rot = Quat::from_rotation_y(-angle);
         let offset = Vec3::new(x, d.height(x, y), y);

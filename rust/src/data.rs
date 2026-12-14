@@ -87,6 +87,7 @@ pub struct Geometry {
     pub roads: Vec<Shape>,
     pub models: Vec<Shape>,
 }
+pub type Home = (f32, f32, f32, u8, [u8; 3]);
 pub type Points = [(f32, f32, &'static str); 12];
 #[derive(Resource)]
 pub struct Data {
@@ -95,7 +96,7 @@ pub struct Data {
     pub height: f32,
     pub points: Points,
     pub surface: Vec<u8>,
-    pub homes: Vec<(f32, f32, f32, u8)>,
+    pub homes: Vec<Home>,
     pub cards: Vec<Card>,
     pub ground: Vec<f32>,
     pub quarters: Vec<[f32; 3]>,
@@ -257,20 +258,37 @@ impl Data {
         )
     }
     pub fn height(&self, x: f32, y: f32) -> f32 {
-        let x = (x * 240. / self.width).clamp(0., 239.999);
-        let y = (y * 120. / self.height).clamp(0., 119.999);
-        let i = y as usize * 241 + x as usize;
+        let n = self.grid();
+        let stride = n + 1;
+        let x = (x * n as f32 / self.width).clamp(0., n as f32 - 0.001);
+        let y = (y * (n / 2) as f32 / self.height).clamp(0., (n / 2) as f32 - 0.001);
+        let i = y as usize * stride + x as usize;
         let z = &self.ground[i..];
         let (a, b) = (x.fract(), y.fract());
         if a > b {
-            z[0] + a * (z[1] - z[0]) + b * (z[242] - z[1])
+            z[0] + a * (z[1] - z[0]) + b * (z[stride + 1] - z[1])
         } else {
-            z[0] + b * (z[241] - z[0]) + a * (z[242] - z[241])
+            z[0] + b * (z[stride] - z[0]) + a * (z[stride + 1] - z[stride])
+        }
+    }
+    pub fn grid(&self) -> usize {
+        if self.map == 1 {
+            480
+        } else {
+            240
+        }
+    }
+    pub fn pixels(&self) -> usize {
+        if self.map == 1 {
+            5400
+        } else {
+            3600
         }
     }
     pub fn index(&self, x: f32, y: f32) -> usize {
-        (y * 1800. / self.height).clamp(0., 1799.) as usize * 3600
-            + (x * 3600. / self.width).clamp(0., 3599.) as usize
+        let w = self.pixels();
+        (y * (w / 2) as f32 / self.height).clamp(0., (w / 2 - 1) as f32) as usize * w
+            + (x * w as f32 / self.width).clamp(0., (w - 1) as f32) as usize
     }
     pub fn forest(&self, x: f32, y: f32) -> bool {
         if self.map != 0 {
