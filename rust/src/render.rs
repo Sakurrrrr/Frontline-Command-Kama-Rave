@@ -1,0 +1,389 @@
+use crate::{data::*, game::Game, State};
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::{
+        mesh::Indices,
+        render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
+    },
+};
+use std::collections::{HashMap, HashSet};
+#[derive(Resource)]
+pub struct Art {
+    models: Vec<Shape>,
+    cache: HashMap<usize, Handle<Mesh>>,
+    paint: Handle<StandardMaterial>,
+    tree: Vec<Handle<Mesh>>,
+    trees: Vec<Instance>,
+    shadow: Handle<Mesh>,
+    shade: Handle<StandardMaterial>,
+}
+#[derive(Component)]
+pub struct Part(u32, i32);
+#[derive(Component)]
+pub struct Wood;
+#[derive(Component)]
+pub struct Detail;
+fn geometry(positions: Vec<[f32; 3]>, colors: Vec<[f32; 4]>) -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+}
+fn add_shape(
+    shape: &Shape,
+    points: &mut Vec<[f32; 3]>,
+    colors: &mut Vec<[f32; 4]>,
+    offset: Vec3,
+    scale: f32,
+) {
+    for &[a, b, c, col] in &shape.faces {
+        let rgb = Color::srgb_u8((col >> 16) as u8, (col >> 8) as u8, col as u8).to_linear();
+        let n = (shape.points[b] - shape.points[a])
+            .cross(shape.points[c] - shape.points[a])
+            .normalize_or_zero();
+        let shade = 0.76 + 0.32 * n.y.abs() + 0.12 * n.x.abs();
+        for i in [a, b, c] {
+            points.push((offset + shape.points[i] * scale).to_array());
+            colors.push([rgb.red * shade, rgb.green * shade, rgb.blue * shade, 1.]);
+        }
+    }
+}
+fn shape_mesh(s: &Shape) -> Mesh {
+    let (mut v, mut c) = (vec![], vec![]);
+    add_shape(s, &mut v, &mut c, Vec3::ZERO, 1.);
+    geometry(v, c)
+}
+pub fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let (d, g) = Data::load();
+    let use_gpu = RenderAssetUsages::RENDER_WORLD;
+    let tex = images.add(Image::new(
+        Extent3d {
+            width: 3600,
+            height: 1800,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        g.pixels,
+        TextureFormat::Bgra8UnormSrgb,
+        use_gpu,
+    ));
+    let terrain = materials.add(StandardMaterial {
+        base_color_texture: Some(tex),
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let paint = materials.add(StandardMaterial {
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let mut pos = Vec::new();
+    let mut uv = Vec::new();
+    let mut idx = Vec::new();
+    let mut colors = vec![];
+    for j in 0..121 {
+        for i in 0..241 {
+            let n = j * 241 + i;
+            pos.push([i as f32 * 15., d.ground[n], j as f32 * 15.]);
+            uv.push([i as f32 / 240., j as f32 / 120.]);
+            let v = (1. + (d.ground[n] - d.ground[n.saturating_sub(1)]) * 0.06).clamp(0.65, 1.2);
+            colors.push([v, v, v, 1.]);
+            let k = n as u32;
+            if i < 240 && j < 120 {
+                idx.extend([k, k + 242, k + 1, k, k + 241, k + 242]);
+            }
+        }
+    }
+    // Blend the tiled field detail only on close views. Keep roads above the detail pass.
+    use bevy::image::{
+        CompressedImageFormats, ImageAddressMode, ImageSampler, ImageSamplerDescriptor, ImageType,
+    };
+    let sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    let tile = images.add(
+        Image::from_buffer(
+            include_bytes!("../../assets/textures/field.png"),
+            ImageType::Extension("png"),
+            CompressedImageFormats::NONE,
+            true,
+            sampler,
+            use_gpu,
+        )
+        .unwrap(),
+    );
+    let detail = materials.add(StandardMaterial {
+        base_color_texture: Some(tile),
+        base_color: Color::srgba(1., 1., 1., 0.26),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let detail_uv: Vec<[f32; 2]> = pos.iter().map(|p| [p[0] / 42., p[2] / 42.]).collect();
+    let mut high = pos.clone();
+    for p in &mut high {
+        p[1] += 0.025;
+    }
+    let detail_mesh = geometry(high, colors.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, detail_uv)
+        .with_inserted_indices(Indices::U32(idx.clone()));
+    commands.spawn((
+        Mesh3d(meshes.add(detail_mesh)),
+        MeshMaterial3d(detail),
+        Detail,
+    ));
+    let ground = geometry(pos, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(Indices::U32(idx));
+    commands.spawn((Mesh3d(meshes.add(ground)), MeshMaterial3d(terrain)));
+    let (mut pts, mut cols) = (vec![], vec![]);
+    for &(x, y) in &[(2090., 320.), (1800., 900.), (1510., 1480.)] {
+        add_shape(&g.scenery[18], &mut pts, &mut cols, Vec3::new(x, 0., y), 1.);
+    }
+    for road in &g.roads {
+        add_shape(road, &mut pts, &mut cols, Vec3::ZERO, 1.);
+    }
+    let mut trees = vec![];
+    for obj in g.instances {
+        if obj.kind < 12 {
+            trees.push(obj);
+        } else {
+            add_shape(&g.scenery[obj.kind], &mut pts, &mut cols, obj.pos, obj.size);
+        }
+    }
+    for (x, y, dx, dy, count) in [
+        (0., 0., 15., 0., 240),
+        (0., 1800., 15., 0., 240),
+        (0., 0., 0., 15., 120),
+        (3600., 0., 0., 15., 120),
+    ] {
+        for i in 0..count {
+            for (k, bottom) in [
+                (0, false),
+                (1, false),
+                (1, true),
+                (0, false),
+                (0, true),
+                (1, true),
+            ] {
+                let a = x + dx * (i + k) as f32;
+                let b = y + dy * (i + k) as f32;
+                pts.push([a, if bottom { -60. } else { d.height(a, b) }, b]);
+                cols.push(if bottom {
+                    [0., 0., 0., 1.]
+                } else {
+                    [0.07, 0.043, 0.025, 1.]
+                });
+            }
+        }
+    }
+    commands.spawn((
+        Mesh3d(meshes.add(geometry(pts, cols))),
+        MeshMaterial3d(paint.clone()),
+    ));
+    let tree = g.scenery[..12]
+        .iter()
+        .map(|m| meshes.add(shape_mesh(m)))
+        .collect();
+    let shadow = meshes.add(Circle::new(1.));
+    let shade = materials.add(StandardMaterial {
+        unlit: true,
+        base_color: Color::srgba(0.03, 0.03, 0.015, 0.46),
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        ..default()
+    });
+    commands.insert_resource(Art {
+        models: g.models,
+        cache: default(),
+        paint,
+        tree,
+        trees,
+        shadow,
+        shade,
+    });
+    commands.insert_resource(d);
+    commands.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: 0.89,
+            near: 0.35,
+            far: 9500.,
+            ..default()
+        }),
+        bevy::core_pipeline::tonemapping::Tonemapping::None,
+        Msaa::Off,
+    ));
+}
+pub fn draw(
+    clock: Res<Time>,
+    mut commands: Commands,
+    d: Res<Data>,
+    s: Res<State>,
+    mut art: ResMut<Art>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut parts: Query<(Entity, &Part, &mut Transform)>,
+    mut forest: Local<HashMap<usize, Entity>>,
+    mut detail: Query<&mut Visibility, With<Detail>>,
+) {
+    *detail.single_mut() = if s.eye.dist < 310. && !s.low {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    let mut needed = HashSet::new();
+    let radius = if s.eye.dist > 1800. {
+        0.
+    } else {
+        (s.eye.dist * 1.35 + 235.).min(if s.low { 360. } else { 1050. })
+    };
+    for (i, t) in art.trees.iter().enumerate() {
+        let close = radius > 0.
+            && (t.pos.x - s.eye.x).powi(2) + (t.pos.z - s.eye.y).powi(2) < radius * radius;
+        if close && !forest.contains_key(&i) {
+            let id = commands
+                .spawn((
+                    Mesh3d(art.tree[t.kind].clone()),
+                    MeshMaterial3d(art.paint.clone()),
+                    Transform::from_translation(t.pos)
+                        .with_scale(Vec3::splat(t.size))
+                        .with_rotation(Quat::from_rotation_y(i as f32 * 1.37)),
+                    Wood,
+                ))
+                .id();
+            forest.insert(i, id);
+        } else if !close {
+            if let Some(e) = forest.remove(&i) {
+                commands.entity(e).despawn();
+            }
+        }
+    }
+    let mut existing: HashMap<_, _> = parts.iter().map(|(e, p, _)| ((p.0, p.1), e)).collect();
+    let preview;
+    let active = if s.edit {
+        let mut g = Game::new(
+            &d,
+            [s.army, 0],
+            [presets()[0].clone(), presets()[0].clone()],
+            0.,
+            1.,
+            0.,
+            false,
+        );
+        g.units.truncate(1);
+        let u = &mut g.units[0];
+        u.model = s.army * 48 + s.inspect;
+        u.id = 100000 + u.model as u32;
+        u.x = 84. + s.eye.dist * 0.4;
+        u.y = 900.;
+        u.a = u.x;
+        u.b = u.y;
+        u.yaw = clock.elapsed_secs() * 0.32;
+        g.time = clock.elapsed_secs();
+        preview = g;
+        Some(&preview)
+    } else {
+        s.game.as_ref()
+    };
+    if let Some(game) = active {
+        for u in &game.units {
+            if u.passenger != 0 || u.house.is_some() || !game.visible(&d, s.side, u) {
+                continue;
+            }
+            let k = u.k();
+            let scale = SCALE[k];
+            let rot = Quat::from_rotation_y(-u.yaw);
+            let point = Vec3::new(u.x, d.height(u.x, u.y), u.y);
+            let mut part = |index: i32, model: usize, tr: Transform| {
+                let key = (u.id, index);
+                needed.insert(key);
+                if let Some(&e) = existing.get(&key) {
+                    *parts.get_mut(e).unwrap().2 = tr;
+                    return;
+                }
+                let (m, mat) = if model == usize::MAX {
+                    (art.shadow.clone(), art.shade.clone())
+                } else {
+                    if !art.cache.contains_key(&model) {
+                        let h = meshes.add(shape_mesh(&art.models[model]));
+                        art.cache.insert(model, h);
+                    }
+                    (art.cache[&model].clone(), art.paint.clone())
+                };
+                commands.spawn((Mesh3d(m), MeshMaterial3d(mat), tr, Part(u.id, index)));
+            };
+            let at = |p| {
+                Transform::from_translation(p)
+                    .with_scale(Vec3::splat(scale))
+                    .with_rotation(rot)
+            };
+            let shade = |p: Vec3, w: f32, h: f32| {
+                Transform::from_translation(p + Vec3::Y * 0.22)
+                    .with_rotation(rot * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+                    .with_scale(Vec3::new(w, h, 1.))
+            };
+            if k == 1 {
+                for j in 0..5 {
+                    let q = j as f32 - 2.;
+                    let mut p = point + rot * Vec3::new(-q.abs() * 1.55, 0., q * 2.55);
+                    p.y = d.height(p.x, p.z);
+                    part(j * 4, 9 + u.model, at(p));
+                    part(j * 4 + 1, usize::MAX, shade(p, 0.9, 0.5));
+                    for b in 0..2 {
+                        let side = b as f32 * 2. - 1.;
+                        let mut leg = at(p + rot * Vec3::Z * side * scale * 0.43);
+                        if u.dist(u.a, u.b) > 1. {
+                            let swing = (game.time * 13. + q).sin() * side * 0.29;
+                            leg.rotation = rot * Quat::from_rotation_z(swing);
+                            leg.translation += rot * Vec3::X * swing;
+                        }
+                        part(j * 4 + 2 + b, 2 + game.armies[u.side], leg);
+                    }
+                }
+            } else {
+                let p = point + Vec3::Y * if s.edit && u.k() >= 6 { 2. } else { u.lift() };
+                let mut body = at(p);
+                if k < 6 {
+                    let delta = rot * Vec3::X * 4.;
+                    let slope = (d.height(p.x + delta.x, p.z + delta.z)
+                        - d.height(p.x - delta.x, p.z - delta.z))
+                        / 8.;
+                    body.rotation *= Quat::from_rotation_z(slope.atan());
+                }
+                part(0, 9 + u.model, body);
+                part(1, usize::MAX, shade(point, 12. * scale, 6. * scale));
+                if u.cmd {
+                    part(2, 1, body);
+                }
+                if k == 6 {
+                    let h = [0.88, 1.04, 1.12, 0.96, 0.86, 1.07]
+                        [u.model % 3 + (u.model % 48 / 24) * 3]
+                        * 10.4;
+                    part(
+                        2,
+                        0,
+                        at(p + rot * Vec3::new(-0.5, h, 0.) * scale)
+                            .with_rotation(Quat::from_rotation_y(game.time * 13.)),
+                    );
+                }
+            }
+        }
+    }
+    for (key, e) in existing.drain() {
+        if !needed.contains(&key) {
+            commands.entity(e).despawn();
+        }
+    }
+}

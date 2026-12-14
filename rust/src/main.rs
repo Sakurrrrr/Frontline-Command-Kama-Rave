@@ -1,0 +1,368 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod data;
+mod game;
+mod net;
+mod render;
+mod ui;
+use bevy::{
+    input::mouse::{MouseMotion, MouseWheel},
+    prelude::*,
+    render::view::screenshot::{save_to_disk, Screenshot},
+    window::{PrimaryWindow, WindowMode},
+};
+use bevy_egui::{egui, EguiContexts, EguiPlugin};
+use data::*;
+use game::*;
+use net::*;
+use std::collections::HashSet;
+const TITLE: &str = "Frontline Command: Kama Rave";
+struct Eye {
+    x: f32,
+    y: f32,
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+}
+impl Eye {
+    fn overview() -> Self {
+        Self {
+            x: 2060.,
+            y: 900.,
+            yaw: 0.,
+            pitch: 1.41,
+            dist: 2900.,
+        }
+    }
+    fn home(s: usize) -> Self {
+        Self {
+            x: if s == 0 { 460. } else { 3140. },
+            y: 900.,
+            yaw: if s == 0 { 1.57 } else { -1.57 },
+            pitch: 0.93,
+            dist: 1430.,
+        }
+    }
+    fn target(&self, d: &Data) -> Vec3 {
+        Vec3::new(self.x, d.height(self.x, self.y), self.y)
+    }
+    fn transform(&self, d: &Data) -> Transform {
+        let center = self.target(d);
+        let ray = Vec3::new(
+            -self.yaw.sin() * self.pitch.cos(),
+            self.pitch.sin(),
+            self.yaw.cos() * self.pitch.cos(),
+        );
+        Transform::from_translation(center + ray * self.dist).looking_at(center, Vec3::Y)
+    }
+}
+#[derive(Resource)]
+struct State {
+    eye: Eye,
+    game: Option<Game>,
+    decks: Decks,
+    army: usize,
+    rival: usize,
+    edit: bool,
+    draft: Vec<usize>,
+    slot: usize,
+    tab: usize,
+    search: String,
+    inspect: usize,
+    cash: i32,
+    goal: i32,
+    minutes: i32,
+    elim: bool,
+    low: bool,
+    side: usize,
+    selected: HashSet<u32>,
+    groups: [HashSet<u32>; 5],
+    link: Option<Link>,
+    pin: String,
+    ip: String,
+    notice: String,
+    paused: bool,
+    shop: bool,
+    lane: usize,
+    queued: Vec<Order>,
+    clock: f32,
+    drag: Option<Vec2>,
+    speed: f32,
+    formation: usize,
+    help: bool,
+    stats: bool,
+    fps: f32,
+    smoke: bool,
+    frame: u32,
+    minimap: Option<egui::TextureHandle>,
+}
+impl State {
+    fn new() -> Self {
+        Self {
+            eye: Eye {
+                x: 1835.,
+                y: 865.,
+                dist: 580.,
+                pitch: 0.73,
+                yaw: -0.68,
+            },
+            game: None,
+            decks: Decks::load(),
+            army: 0,
+            rival: 3,
+            edit: false,
+            draft: vec![],
+            slot: 0,
+            tab: 0,
+            search: String::new(),
+            inspect: 0,
+            cash: 450,
+            goal: 3000,
+            minutes: 30,
+            elim: false,
+            low: false,
+            side: 0,
+            selected: default(),
+            groups: default(),
+            link: None,
+            pin: "".into(),
+            ip: "127.0.0.1".into(),
+            notice: String::new(),
+            paused: false,
+            shop: false,
+            lane: 1,
+            queued: vec![],
+            clock: 0.,
+            drag: None,
+            speed: 1.,
+            formation: 0,
+            help: false,
+            stats: false,
+            fps: 60.,
+            smoke: std::env::args().any(|a| a == "--smoke"),
+            frame: 0,
+            minimap: None,
+        }
+    }
+    fn start(&mut self, d: &Data, rival: usize, deck: Vec<usize>) {
+        let mut g = Game::new(
+            d,
+            [self.army, rival],
+            [self.decks.current(self.army), deck],
+            self.cash as f32,
+            self.goal as f32,
+            self.minutes as f32 * 60.,
+            self.elim,
+        );
+        if self.link.is_none() {
+            g.ready[1] = true;
+        }
+        self.game = Some(g);
+        self.eye = Eye::home(0);
+        self.notice.clear();
+        self.tab = 1;
+    }
+    fn reset(&mut self) {
+        self.link = None;
+        self.game = None;
+        self.side = 0;
+        self.paused = false;
+        self.shop = false;
+        self.help = false;
+        self.selected.clear();
+        self.groups = default();
+        self.drag = None;
+        self.queued.clear();
+        self.notice.clear();
+        self.speed = 1.;
+        self.eye = Eye::overview();
+    }
+    fn tick(&mut self, d: &Data, dt: f32) {
+        self.fps = self.fps * 0.94 + 0.06 / dt.max(0.001);
+        while let Some(m) = self.link.as_ref().and_then(Link::recv) {
+            match m {
+                Ok(Message::Hello(_, a, v)) => {
+                    if self.side == 0 {
+                        self.start(d, a, v);
+                    }
+                }
+                Ok(Message::Orders(orders)) => {
+                    if let Some(g) = self.game.as_mut() {
+                        for o in orders {
+                            g.order(d, 1, o);
+                        }
+                    }
+                }
+                Ok(Message::Frame(g)) => {
+                    if self.game.is_none() {
+                        self.eye = Eye::home(1);
+                        self.tab = 1;
+                        self.notice.clear();
+                    }
+                    self.game = Some(g);
+                    self.link
+                        .as_ref()
+                        .unwrap()
+                        .send(Message::Orders(std::mem::take(&mut self.queued)));
+                }
+                Err(e) => {
+                    self.reset();
+                    self.notice = e;
+                    return;
+                }
+            }
+        }
+        if let Some(g) = self.game.as_mut() {
+            if self.side == 0 {
+                for o in self.queued.drain(..) {
+                    g.order(d, 0, o);
+                }
+                if !self.paused && (!self.help || self.link.is_some()) {
+                    let mut left = dt.min(0.2) * self.speed;
+                    while left > 0. {
+                        let h = left.min(1. / 60.);
+                        g.step(d, h, self.link.is_none());
+                        left -= h;
+                    }
+                }
+                self.clock -= dt;
+                if let Some(link) = &self.link {
+                    if self.clock <= 0. {
+                        self.clock = 0.05;
+                        link.send(Message::Frame(g.view(d, 1)));
+                    }
+                }
+            }
+            self.selected.retain(|id| {
+                g.units
+                    .iter()
+                    .any(|u| u.id == *id && u.side == self.side && u.passenger == 0)
+            });
+        }
+    }
+}
+fn main() {
+    App::new()
+        .insert_resource(ClearColor(Color::srgb(0.01, 0.015, 0.022)))
+        .insert_resource(State::new())
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: TITLE.into(),
+                resolution: (1440_f32, 810_f32).into(),
+                ..default()
+            }),
+            ..default()
+        }))
+        .add_plugins(EguiPlugin)
+        .add_systems(Startup, render::setup)
+        .add_systems(Update, (control, render::draw).chain())
+        .run();
+}
+fn control(
+    mut s: ResMut<State>,
+    d: Res<Data>,
+    mut contexts: EguiContexts,
+    time: Res<Time>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut cameras: Query<(&Camera, &GlobalTransform, &mut Transform), With<Camera3d>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut wheels: EventReader<MouseWheel>,
+    mut motion: EventReader<MouseMotion>,
+    mut commands: Commands,
+    mut exit: EventWriter<AppExit>,
+) {
+    let s = &mut *s;
+    let ctx = contexts.ctx_mut();
+    let mut window = windows.single_mut();
+    let (cam, gt, mut trans) = cameras.single_mut();
+    let dt = time.delta_secs();
+    s.tick(&d, dt);
+    let delta = motion.read().map(|m| m.delta).sum::<Vec2>();
+    let wheel = wheels.read().map(|e| e.y).sum::<f32>();
+    if keys.just_pressed(KeyCode::F11) {
+        window.mode = if window.mode == WindowMode::Windowed {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            WindowMode::Windowed
+        };
+    }
+    if keys.just_pressed(KeyCode::F8) {
+        s.low = !s.low;
+    }
+    if keys.just_pressed(KeyCode::F9) {
+        s.stats = !s.stats;
+    }
+    if s.game.is_none() {
+        ui::menu(ctx, s, &d, &mut exit);
+        if s.game.is_none() {
+            if s.edit {
+                let k = s.inspect % 24 / 3;
+                s.eye = Eye {
+                    x: 84.,
+                    y: 906.,
+                    dist: if k >= 6 { 45. } else { 23. },
+                    pitch: 0.39,
+                    yaw: 0.,
+                };
+            } else {
+                s.eye = Eye {
+                    x: 1835.,
+                    y: 865.,
+                    dist: 580.,
+                    pitch: 0.73,
+                    yaw: -0.68,
+                };
+            }
+        }
+    } else {
+        ui::battle(ctx, s, &d, cam, gt, &keys, &mouse, delta, wheel, dt);
+    }
+    if s.smoke {
+        s.frame += 1;
+        if s.frame == 25 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk("lobby.png"));
+        }
+        if s.frame == 30 {
+            s.edit = true;
+            s.inspect = 7;
+            s.draft = s.decks.current(0);
+        }
+        if s.frame == 45 {
+            s.edit = false;
+            s.start(&d, 3, presets()[0].clone());
+            s.eye = Eye::overview();
+            s.shop = true;
+        }
+        if s.frame == 75 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk("map.png"));
+        }
+        if s.frame == 95 {
+            s.queued.push(Order::Ready);
+            s.shop = false;
+            s.selected.insert(5);
+            s.eye = Eye {
+                x: 105.,
+                y: 900.,
+                dist: 69.,
+                pitch: 0.41,
+                yaw: 0.4,
+            };
+        }
+        if s.frame == 135 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk("units.png"));
+        }
+        if s.frame >= 165 {
+            exit.send(AppExit::Success);
+        }
+    }
+    *trans = s.eye.transform(&d);
+}
+
+#[cfg(test)]
+mod tests;

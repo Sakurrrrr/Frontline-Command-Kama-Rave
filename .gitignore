@@ -7,3 +7,4 @@
 *.zip
 *.pdb
 Thumbs.db
+/rust/target/

@@ -1,5 +1,11 @@
 ﻿# Frontline Command: Kama Rave
 
+## Ветка rust-rewrite
+
+[Новая версия на Rust и инструкции](rust/README.md). Для сборки запустите `cargo build --release --locked --manifest-path rust/Cargo.toml`. Готовый файл появится в `rust/target/release/FrontlineCommand-KamaRave-Rust.exe`. Клиенты Rust и C# используют разные сетевые протоколы.
+
+## Предыдущая версия на C#
+
 Тактическая 3D-стратегия для Windows с одиночными боями, сетевыми матчами 1 на 1 и редактором колод для семи армий.
 
 ![Поле боя](docs/screenshots/overview.png)

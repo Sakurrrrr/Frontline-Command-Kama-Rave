@@ -1,0 +1,621 @@
+use crate::data::*;
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub enum Order {
+    Buy(usize, usize),
+    Ready,
+    Move(u32, f32, f32),
+    Stop(u32),
+    Focus(u32, u32),
+    Enter(u32, usize),
+    Load(u32, u32),
+    Unload(u32),
+    Toggle(u32, usize),
+}
+use Order::*;
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Unit {
+    pub id: u32,
+    pub side: usize,
+    pub model: usize,
+    pub cmd: bool,
+    pub included: bool,
+    pub x: f32,
+    pub y: f32,
+    pub a: f32,
+    pub b: f32,
+    pub yaw: f32,
+    pub hp: f32,
+    pub passenger: u32,
+    pub board: u32,
+    pub house: Option<usize>,
+    pub enter: Option<usize>,
+    pub focus: u32,
+    pub off: u8,
+    pub cool: [f32; 3],
+    pub hit: u32,
+    pub flash: f32,
+}
+impl Unit {
+    pub fn k(&self) -> usize {
+        self.model % 24 / 3
+    }
+    pub fn bus(&self) -> bool {
+        self.k() == 5 && !self.cmd
+    }
+    pub fn lift(&self) -> f32 {
+        match self.k() {
+            6 => 28.,
+            7 => 46.,
+            _ => 0.,
+        }
+    }
+    pub fn dist(&self, x: f32, y: f32) -> f32 {
+        (self.x - x).hypot(self.y - y)
+    }
+    pub fn card<'a>(&self, d: &'a Data) -> &'a Card {
+        &d.cards[if self.cmd { 336 } else { self.model }]
+    }
+    pub fn name<'a>(&self, d: &'a Data) -> &'a str {
+        if self.included {
+            &d.cards[self.model - 12].transport
+        } else {
+            &self.card(d).name
+        }
+    }
+    pub fn stop(&mut self) {
+        self.a = self.x;
+        self.b = self.y;
+        self.board = 0;
+        self.enter = None;
+        self.focus = 0;
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Game {
+    pub armies: [usize; 2],
+    pub decks: [Vec<usize>; 2],
+    pub units: Vec<Unit>,
+    pub ready: [bool; 2],
+    pub cash: [f32; 2],
+    pub scores: [f32; 2],
+    pub owner: [i8; 6],
+    pub cap: [f32; 6],
+    pub goal: f32,
+    pub time: f32,
+    pub elimination: bool,
+    pub winner: Option<usize>,
+    seq: u32,
+    think: f32,
+    turn: usize,
+}
+pub fn value(i: usize) -> f32 {
+    if i == 2 || i == 3 {
+        3.
+    } else {
+        2.
+    }
+}
+pub fn polygon(i: usize) -> [(f32, f32); 6] {
+    let (x, y, _) = POINTS[i];
+    let (r, h) = if i < 6 { (308., 290.) } else { (145., 883.) };
+    let j = if i % 2 == 0 { 22. } else { -22. };
+    [
+        (x - r, y - h + 36.),
+        (x - 65. + j, y - h),
+        (x + r - 12., y - h + 13.),
+        (x + r, y + h - 44.),
+        (x + 71., y + h),
+        (x - r + 12., y + h - 10.),
+    ]
+}
+pub fn inside(i: usize, x: f32, y: f32) -> bool {
+    let p = polygon(i);
+    (0..6).all(|j| {
+        let (a, b) = p[j];
+        let (c, d) = p[(j + 1) % 6];
+        (c - a) * (y - b) >= (d - b) * (x - a)
+    })
+}
+impl Game {
+    pub fn new(
+        d: &Data,
+        armies: [usize; 2],
+        decks: [Vec<usize>; 2],
+        cash: f32,
+        goal: f32,
+        time: f32,
+        elimination: bool,
+    ) -> Self {
+        let mut g = Self {
+            armies,
+            decks,
+            units: vec![],
+            ready: [false; 2],
+            cash: [cash; 2],
+            scores: [0.; 2],
+            owner: [-1; 6],
+            cap: [0.; 6],
+            goal,
+            time,
+            elimination,
+            winner: None,
+            seq: 0,
+            think: 0.,
+            turn: 0,
+        };
+        for s in 0..2 {
+            for j in 0..6 {
+                g.spawn(d, s, g.decks[s][j], j / 2);
+            }
+            g.spawn(d, s, 48, 1);
+        }
+        g
+    }
+    pub fn count(&self, s: usize) -> usize {
+        self.units.iter().filter(|u| u.side == s).count()
+    }
+    pub fn deploy(&self) -> bool {
+        !self.ready[0] || !self.ready[1]
+    }
+    pub fn income(&self, s: usize) -> f32 {
+        3. + (0..6)
+            .filter(|&j| self.owner[j] == s as i8)
+            .map(value)
+            .sum::<f32>()
+    }
+    fn spawn(&mut self, d: &Data, s: usize, n: usize, l: usize) {
+        let mut x = 70.;
+        let mut y = LANES[l];
+        for i in 0..24 {
+            x = 60. + (i % 4) as f32 * 54.;
+            if s == 1 {
+                x = 3600. - x;
+            }
+            y = LANES[l] + [0., -50., 50., -100., 100., 150.][i / 4];
+            if !self
+                .units
+                .iter()
+                .any(|u| u.passenger == 0 && u.dist(x, y) < 40.)
+            {
+                break;
+            }
+        }
+        let model = self.armies[s] * 48 + if n == 48 { 16 } else { n };
+        self.seq += 1;
+        let mut u = Unit {
+            id: self.seq,
+            side: s,
+            model,
+            cmd: n == 48,
+            included: false,
+            x,
+            y,
+            a: x,
+            b: y,
+            yaw: s as f32 * std::f32::consts::PI,
+            hp: 0.,
+            passenger: 0,
+            board: 0,
+            house: None,
+            enter: None,
+            focus: 0,
+            off: 0,
+            cool: [0.; 3],
+            hit: 0,
+            flash: 0.,
+        };
+        u.hp = u.card(d).hp;
+        if u.k() == 1 {
+            self.seq += 1;
+            u.passenger = self.seq;
+            self.units.push(u.clone());
+            u.id = self.seq;
+            u.passenger = 0;
+            u.included = true;
+            u.model += 12;
+            u.hp = u.card(d).hp;
+        }
+        self.units.push(u);
+    }
+    pub fn visible(&self, d: &Data, s: usize, v: &Unit) -> bool {
+        if v.side == s {
+            return true;
+        }
+        if v.passenger != 0 {
+            return false;
+        }
+        let wooded = v.k() < 6 && d.forest(v.x, v.y);
+        self.units.iter().any(|u| {
+            u.side == s
+                && u.hp > 0.
+                && u.passenger == 0
+                && u.dist(v.x, v.y)
+                    <= if wooded {
+                        if u.k() == 0 {
+                            100.
+                        } else {
+                            54.
+                        }
+                    } else {
+                        u.card(d).vision
+                    }
+        })
+    }
+    pub fn view(&self, d: &Data, s: usize) -> Self {
+        let mut g = self.clone();
+        g.units.retain(|v| self.visible(d, s, v));
+        g.decks[1 - s].clear();
+        for u in &mut g.units {
+            if u.side != s {
+                u.stop();
+                u.off = 0;
+            }
+        }
+        g
+    }
+    pub fn order(&mut self, d: &Data, s: usize, o: Order) {
+        if self.winner.is_some() || self.deploy() && self.ready[s] {
+            return;
+        }
+        let deploy = self.deploy();
+        let id = match o {
+            Ready => {
+                self.ready[s] = true;
+                return;
+            }
+            Buy(n, l) => {
+                if l > 2 || n != 48 && !self.decks[s].contains(&n) {
+                    return;
+                }
+                let c = &d.cards[if n == 48 {
+                    336
+                } else {
+                    self.armies[s] * 48 + n
+                }];
+                if self.cash[s] >= c.cost as f32
+                    && self.count(s) + 1 + usize::from(n % 24 / 3 == 1) <= 24
+                {
+                    self.cash[s] -= c.cost as f32;
+                    self.spawn(d, s, n, l);
+                }
+                return;
+            }
+            Move(id, ..)
+            | Stop(id)
+            | Focus(id, _)
+            | Enter(id, _)
+            | Load(id, _)
+            | Unload(id)
+            | Toggle(id, _) => id,
+        };
+        let Some(i) = self
+            .units
+            .iter()
+            .position(|u| u.id == id && u.side == s && u.passenger == 0)
+        else {
+            return;
+        };
+        if let Move(_, x, y) = o {
+            if !x.is_finite() || !y.is_finite() || deploy && !inside(6 + s, x, y) {
+                return;
+            }
+            let u = &mut self.units[i];
+            u.stop();
+            u.house = None;
+            u.a = x.clamp(25., 3575.);
+            u.b = y.clamp(32., 1768.);
+            if deploy {
+                u.x = u.a;
+                u.y = u.b;
+            }
+            return;
+        }
+        if deploy {
+            return;
+        }
+        match o {
+            Stop(_) => self.units[i].stop(),
+            Toggle(_, j) if j < self.units[i].card(d).slots.len() => self.units[i].off ^= 1 << j,
+            Enter(_, j)
+                if self.units[i].k() == 1
+                    && j < d.quarters.len()
+                    && !self.units.iter().any(|v| v.house == Some(j)) =>
+            {
+                let u = &mut self.units[i];
+                u.stop();
+                u.house = None;
+                u.enter = Some(j);
+                [u.a, u.b, _] = d.quarters[j];
+            }
+            Load(_, b)
+                if self.units[i].k() == 1
+                    && self
+                        .units
+                        .iter()
+                        .any(|v| v.side == s && v.bus() && v.id == b)
+                    && !self.units.iter().any(|v| v.passenger == b) =>
+            {
+                let u = &mut self.units[i];
+                u.stop();
+                u.house = None;
+                u.board = b;
+            }
+            Unload(_) if self.units[i].bus() => self.unload(i),
+            Focus(_, t)
+                if self.units[i].k() != 4
+                    && self
+                        .units
+                        .iter()
+                        .any(|v| v.id == t && v.side != s && self.visible(d, s, v)) =>
+            {
+                self.units[i].stop();
+                self.units[i].focus = t;
+            }
+            _ => {}
+        }
+    }
+    fn unload(&mut self, i: usize) {
+        let bus = &self.units[i];
+        let (id, x, y) = (bus.id, bus.x, bus.y);
+        if let Some(p) = self.units.iter_mut().find(|p| p.passenger == id) {
+            p.passenger = 0;
+            p.x = x;
+            p.y = y + if y > 900. { -32. } else { 32. };
+            p.stop();
+        }
+    }
+    fn ai(&mut self, d: &Data) {
+        self.turn += 1;
+        let n = if self.units.iter().any(|u| u.side == 1 && u.cmd) {
+            self.decks[1][self.turn % self.decks[1].len()]
+        } else {
+            48
+        };
+        self.order(d, 1, Buy(n, self.turn % 3));
+        for i in 0..self.units.len() {
+            let u = &self.units[i];
+            if u.side != 1 || u.passenger != 0 {
+                continue;
+            }
+            if u.bus() && u.x < 3050. {
+                self.unload(i);
+            }
+            let u = &self.units[i];
+            if u.dist(u.a, u.b) > 3.
+                || u.cmd && (0..6).any(|j| inside(j, u.x, u.y) && self.owner[j] != 1)
+            {
+                continue;
+            }
+            let Some(j) = (0..6).filter(|&j| self.owner[j] != 1).min_by_key(|&j| {
+                let (x, y, _) = POINTS[j];
+                u.dist(x, y) as i32
+                    + if u.cmd {
+                        0
+                    } else {
+                        self.units
+                            .iter()
+                            .filter(|v| v.side == 1 && inside(j, v.a, v.b))
+                            .count() as i32
+                            * 110
+                    }
+            }) else {
+                continue;
+            };
+            let (x, y, _) = POINTS[j];
+            if !inside(j, u.x, u.y) {
+                self.order(
+                    d,
+                    1,
+                    Move(
+                        u.id,
+                        x + (i % 5) as f32 * 25. - 50.,
+                        y + (i % 3) as f32 * 32. - 32.,
+                    ),
+                );
+            }
+        }
+    }
+    pub fn step(&mut self, d: &Data, dt: f32, bot: bool) {
+        if self.deploy() || self.winner.is_some() {
+            return;
+        }
+        self.time -= dt;
+        self.think -= dt;
+        if bot && self.think <= 0. {
+            self.think = 3.;
+            self.ai(d);
+        }
+        for s in 0..2 {
+            self.cash[s] = (self.cash[s] + dt * self.income(s)).min(3000.);
+        }
+        let seen: Vec<_> = self
+            .units
+            .iter()
+            .map(|u| self.visible(d, 1 - u.side, u))
+            .collect();
+        for i in 0..self.units.len() {
+            let mut u = self.units[i].clone();
+            if u.passenger != 0 || u.hp <= 0. {
+                continue;
+            }
+            u.flash -= dt;
+            if u.board != 0 {
+                if let Some(bus) = self.units.iter().find(|v| {
+                    v.id == u.board && v.hp > 0. && !self.units.iter().any(|p| p.passenger == v.id)
+                }) {
+                    u.a = bus.x;
+                    u.b = bus.y;
+                    if u.dist(u.a, u.b) < 24. {
+                        u.passenger = u.board;
+                        u.stop();
+                        self.units[i] = u;
+                        continue;
+                    }
+                } else {
+                    u.stop();
+                }
+            }
+            if let Some(q) = u.enter {
+                if u.dist(u.a, u.b) < 17. {
+                    if !self.units.iter().any(|v| v.house == Some(q)) {
+                        u.house = Some(q);
+                        u.x = u.a;
+                        u.y = u.b;
+                    }
+                    u.stop();
+                }
+            }
+            let c = u.card(d);
+            if u.focus != 0 {
+                if let Some((_, t)) = self
+                    .units
+                    .iter()
+                    .enumerate()
+                    .find(|(j, t)| seen[*j] && t.id == u.focus && t.hp > 0.)
+                {
+                    let reach = c
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .find(|(j, _)| u.off & (1 << j) == 0)
+                        .map_or(0., |(_, w)| w.range);
+                    if u.house.is_none() && reach > 0. && u.dist(t.x, t.y) > reach * 0.94 {
+                        u.a = t.x;
+                        u.b = t.y;
+                    } else {
+                        u.a = u.x;
+                        u.b = u.y;
+                    }
+                } else {
+                    u.stop();
+                }
+            }
+            let dist = u.dist(u.a, u.b);
+            if dist > 0.1 {
+                let river =
+                    2250. - u.y * 0.5 + 32. * ((u.y - 900.) * std::f32::consts::PI / 290.).sin();
+                let slow = u.k() < 6
+                    && (u.x - river).abs() < 22.
+                    && !LANES.iter().any(|y| (u.y - y).abs() < 18.);
+                let step = (dt * c.speed * if slow { 0.32 } else { 1. } / dist).min(1.);
+                u.yaw = (u.b - u.y).atan2(u.a - u.x);
+                u.x += (u.a - u.x) * step;
+                u.y += (u.b - u.y) * step;
+            }
+            for (j, w) in c.slots.iter().enumerate() {
+                u.cool[j] -= dt;
+                if u.cool[j] > 0. || u.off & (1 << j) != 0 {
+                    continue;
+                }
+                let repair = u.k() == 4;
+                let target = self
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, t)| {
+                        t.hp > 0.
+                            && t.passenger == 0
+                            && u.dist(t.x, t.y) <= w.range
+                            && (if repair {
+                                t.side == u.side && t.id != u.id && t.hp < t.card(d).hp
+                            } else {
+                                t.side != u.side && seen[*k]
+                            })
+                    })
+                    .min_by_key(|(_, t)| {
+                        if t.id == u.focus {
+                            -1
+                        } else {
+                            (u.dist(t.x, t.y) * 10.) as i32
+                        }
+                    })
+                    .map(|(k, _)| k);
+                if let Some(k) = target {
+                    let t = &mut self.units[k];
+                    u.hit = t.id;
+                    u.flash = 0.16;
+                    u.cool[j] = w.delay;
+                    u.yaw = (t.y - u.y).atan2(t.x - u.x);
+                    if repair {
+                        t.hp = (t.hp + w.power).min(t.card(d).hp);
+                    } else {
+                        t.hp -= w.power
+                            * (1. - t.card(d).armor * 0.01)
+                            * if t.house.is_some() { 0.5 } else { 1. };
+                    }
+                }
+            }
+            self.units[i] = u;
+        }
+        for i in 0..self.units.len() {
+            let u = &self.units[i];
+            if u.hp <= 0. {
+                if self.elimination && !u.included {
+                    self.scores[1 - u.side] += u.card(d).cost as f32;
+                }
+                if u.bus() {
+                    self.unload(i);
+                }
+            }
+        }
+        self.units.retain(|u| u.hp > 0.);
+        for i in 0..self.units.len() {
+            if self.units[i].passenger != 0 {
+                if let Some(t) = self.units.iter().find(|t| t.id == self.units[i].passenger) {
+                    let (x, y) = (t.x, t.y);
+                    let p = &mut self.units[i];
+                    p.x = x;
+                    p.y = y;
+                    p.stop();
+                }
+                continue;
+            }
+            let (before, tail) = self.units.split_at_mut(i);
+            let u = &mut tail[0];
+            if u.house.is_some() {
+                continue;
+            }
+            for v in before {
+                if v.passenger != 0 || v.house.is_some() || v.lift() != u.lift() {
+                    continue;
+                }
+                let r = u.dist(v.x, v.y);
+                if r >= 16. {
+                    continue;
+                }
+                let a = (u.y - v.y).atan2(u.x - v.x);
+                let push = (16. - r) * 0.25;
+                u.x = (u.x + a.cos() * push).clamp(25., 3575.);
+                u.y = (u.y + a.sin() * push).clamp(32., 1768.);
+                v.x = (v.x - a.cos() * push).clamp(25., 3575.);
+                v.y = (v.y - a.sin() * push).clamp(32., 1768.);
+            }
+        }
+        for j in 0..6 {
+            let mut here = [false; 2];
+            for u in &self.units {
+                if u.cmd && inside(j, u.x, u.y) {
+                    here[u.side] = true;
+                }
+            }
+            if here[0] != here[1] {
+                self.cap[j] =
+                    (self.cap[j] + if here[0] { dt / 6. } else { -dt / 6. }).clamp(-1., 1.);
+                if self.cap[j].abs() >= 1. {
+                    self.owner[j] = if here[0] { 0 } else { 1 };
+                } else if self.owner[j] == 0 && self.cap[j] <= 0.
+                    || self.owner[j] == 1 && self.cap[j] >= 0.
+                {
+                    self.owner[j] = -1;
+                }
+            }
+            if !self.elimination && self.owner[j] >= 0 && here != [true, true] {
+                self.scores[self.owner[j] as usize] += dt * value(j);
+            }
+        }
+        if self.time <= 0. || self.scores.iter().any(|&v| v >= self.goal) {
+            self.winner = Some(usize::from(self.scores[1] > self.scores[0]));
+        }
+    }
+}

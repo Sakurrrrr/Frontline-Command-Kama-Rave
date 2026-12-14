@@ -1,0 +1,295 @@
+use bevy::prelude::*;
+use std::io::Read;
+pub const ARMIES: [&str; 7] = [
+    "Татарстан",
+    "Украина",
+    "РФ",
+    "США",
+    "Германия",
+    "Франция",
+    "Польша",
+];
+pub const ROLES: [&str; 8] = [
+    "Разведка",
+    "Пехота",
+    "Танки",
+    "Поддержка",
+    "Ремонт",
+    "Транспорт",
+    "Вертолёты",
+    "Авиация",
+];
+pub const POINTS: [(f32, f32, &str); 8] = [
+    (1025., 480., "FEODOR"),
+    (1025., 1320., "CENTER"),
+    (1800., 480., "GREGORY"),
+    (1800., 1320., "BORIS"),
+    (2575., 480., "CHARITON"),
+    (2575., 1320., "ANNA"),
+    (155., 900., "ELENA"),
+    (3445., 900., "DMITRI"),
+];
+pub const LANES: [f32; 3] = [320., 900., 1480.];
+pub const SCALE: [f32; 8] = [0.34, 0.34, 0.44, 0.45, 0.4, 0.4, 0.74, 0.79];
+pub struct Slot {
+    pub title: String,
+    pub power: f32,
+    pub range: f32,
+    pub delay: f32,
+}
+pub struct Card {
+    pub name: String,
+    pub transport: String,
+    pub cost: i32,
+    pub hp: f32,
+    pub speed: f32,
+    pub armor: f32,
+    pub vision: f32,
+    pub slots: Vec<Slot>,
+}
+pub struct Shape {
+    pub points: Vec<Vec3>,
+    pub faces: Vec<[usize; 4]>,
+}
+pub struct Instance {
+    pub kind: usize,
+    pub pos: Vec3,
+    pub size: f32,
+}
+pub struct Geometry {
+    pub pixels: Vec<u8>,
+    pub scenery: Vec<Shape>,
+    pub instances: Vec<Instance>,
+    pub roads: Vec<Shape>,
+    pub models: Vec<Shape>,
+}
+#[derive(Resource)]
+pub struct Data {
+    pub cards: Vec<Card>,
+    pub ground: Vec<f32>,
+    pub quarters: Vec<[f32; 3]>,
+    pub woods: Vec<bool>,
+    pub mini: Vec<u8>,
+}
+struct Reader<'a>(&'a [u8]);
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> &[u8] {
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        a
+    }
+    fn n(&mut self) -> usize {
+        u32::from_le_bytes(self.take(4).try_into().unwrap()) as usize
+    }
+    fn f(&mut self) -> f32 {
+        f32::from_bits(self.n() as u32)
+    }
+    fn text(&mut self) -> String {
+        let n = self.n();
+        String::from_utf8(self.take(n).to_vec()).unwrap()
+    }
+    fn shape(&mut self) -> Shape {
+        let points = (0..self.n())
+            .map(|_| Vec3::new(self.f(), self.f(), self.f()))
+            .collect();
+        let faces = (0..self.n())
+            .map(|_| [self.n(), self.n(), self.n(), self.n()])
+            .collect();
+        Shape { points, faces }
+    }
+}
+impl Data {
+    pub fn load() -> (Self, Geometry) {
+        let mut raw = Vec::new();
+        flate2::read::DeflateDecoder::new(&include_bytes!("../world.bin")[..])
+            .read_to_end(&mut raw)
+            .unwrap();
+        let mut r = Reader(&raw);
+        let mut cards: Vec<Card> = (0..336)
+            .map(|_| Card {
+                name: r.text(),
+                transport: r.text(),
+                cost: r.n() as i32,
+                hp: r.n() as f32,
+                speed: r.n() as f32,
+                armor: r.n() as f32,
+                vision: r.n() as f32,
+                slots: (0..r.n())
+                    .map(|_| Slot {
+                        title: r.text(),
+                        power: r.n() as f32,
+                        range: r.n() as f32,
+                        delay: r.f(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        cards.push(Card {
+            name: "КШМ • ШТАБ".into(),
+            transport: String::new(),
+            cost: 90,
+            hp: 125.,
+            speed: 54.,
+            armor: 21.,
+            vision: 245.,
+            slots: vec![Slot {
+                title: "Пулемёт".into(),
+                power: 5.,
+                range: 85.,
+                delay: 1.3,
+            }],
+        });
+        let pixels = r.take(3600 * 1800 * 4).to_vec();
+        let mut mini = Vec::with_capacity(360 * 180 * 3);
+        for y in 0..180 {
+            for x in 0..360 {
+                let i = ((y * 10 + 5) * 3600 + x * 10 + 5) * 4;
+                mini.extend([pixels[i + 2], pixels[i + 1], pixels[i]]);
+            }
+        }
+        let ground = (0..241 * 121).map(|_| r.f()).collect();
+        let quarters = (0..r.n())
+            .map(|_| [r.n() as f32, r.n() as f32, r.n() as f32])
+            .collect();
+        let scenery = (0..19).map(|_| r.shape()).collect();
+        let mut woods = vec![false; 3600 * 1800];
+        let instances = (0..r.n())
+            .map(|_| {
+                let kind = r.n();
+                let x = r.f();
+                let y = r.f();
+                let z = r.f();
+                let size = r.f();
+                if kind < 12 {
+                    let radius = (size * 7.8) as i32;
+                    for a in -radius..=radius {
+                        for b in -radius..=radius {
+                            if a * a + b * b <= radius * radius {
+                                woods[((y as i32 + b) * 3600 + x as i32 + a) as usize] = true;
+                            }
+                        }
+                    }
+                }
+                Instance {
+                    kind,
+                    pos: Vec3::new(x, z, y),
+                    size,
+                }
+            })
+            .collect();
+        let roads = (0..r.n()).map(|_| r.shape()).collect();
+        let models = (0..345).map(|_| r.shape()).collect();
+        assert!(r.0.is_empty());
+        (
+            Self {
+                cards,
+                ground,
+                quarters,
+                woods,
+                mini,
+            },
+            Geometry {
+                pixels,
+                scenery,
+                instances,
+                roads,
+                models,
+            },
+        )
+    }
+    pub fn height(&self, x: f32, y: f32) -> f32 {
+        let x = (x / 15.).clamp(0., 239.999);
+        let y = (y / 15.).clamp(0., 119.999);
+        let i = y as usize * 241 + x as usize;
+        let z = &self.ground[i..];
+        let (a, b) = (x.fract(), y.fract());
+        if a > b {
+            z[0] + a * (z[1] - z[0]) + b * (z[242] - z[1])
+        } else {
+            z[0] + b * (z[241] - z[0]) + a * (z[242] - z[241])
+        }
+    }
+    pub fn forest(&self, x: f32, y: f32) -> bool {
+        self.woods
+            .get(y as usize * 3600 + x as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+}
+pub fn valid(d: &[usize]) -> bool {
+    (6..=40).contains(&d.len())
+        && d.iter()
+            .enumerate()
+            .all(|(i, &n)| n < 48 && !d[..i].contains(&n))
+        && d.iter().any(|i| i % 24 < 18)
+        && d.iter().map(|i| i % 3 + 1).sum::<usize>() <= 60
+}
+pub fn presets() -> [Vec<usize>; 3] {
+    [
+        vec![1, 4, 7, 10, 3, 13],
+        vec![24, 2, 4, 15, 20, 12],
+        vec![0, 27, 5, 31, 21, 37],
+    ]
+}
+pub struct Decks {
+    pub decks: [[Vec<usize>; 3]; 7],
+    pub active: [usize; 7],
+    path: std::path::PathBuf,
+}
+impl Decks {
+    pub fn load() -> Self {
+        let dir = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+            .join("FrontlineCommand");
+        let path = dir.join("decks-rust.txt");
+        let mut s = Self {
+            decks: std::array::from_fn(|_| presets()),
+            active: [0; 7],
+            path,
+        };
+        let text = std::fs::read_to_string(&s.path)
+            .or_else(|_| std::fs::read_to_string(dir.join("decks.txt")))
+            .unwrap_or_default();
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            if let Ok(v) = line
+                .split_whitespace()
+                .map(str::parse::<usize>)
+                .collect::<Result<Vec<_>, _>>()
+            {
+                if v.len() > 3 && v[0] < 7 && v[1] < 3 && valid(&v[3..]) {
+                    s.decks[v[0]][v[1]] = v[3..].to_vec();
+                    if v[2] == 1 {
+                        s.active[v[0]] = v[1];
+                    }
+                }
+            }
+        }
+        s
+    }
+    pub fn current(&self, a: usize) -> Vec<usize> {
+        self.decks[a][self.active[a]].clone()
+    }
+    pub fn save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(self.path.parent().unwrap())?;
+        let mut text = String::new();
+        for a in 0..7 {
+            for j in 0..3 {
+                text += &format!(
+                    "{} {} {} {}\n",
+                    a,
+                    j,
+                    (self.active[a] == j) as usize,
+                    self.decks[a][j]
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+        }
+        let tmp = self.path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, &self.path)
+    }
+}
