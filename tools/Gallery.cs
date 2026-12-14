@@ -1,8 +1,8 @@
-using System;
+﻿using System;
 using System.Drawing;
 class Gallery{
  static void Main(){
- using(Scene scene=new Scene())using(Bitmap b=new Bitmap(1500,1000))using(Graphics g=Graphics.FromImage(b))using(Image hangar=Image.FromFile("hangar-background.png")){
+ using(Scene scene=new Scene())using(Bitmap b=new Bitmap(1500,1000))using(Graphics g=Graphics.FromImage(b))using(var source=typeof(Scene).Assembly.GetManifestResourceStream("hangar.png"))using(Image hangar=Image.FromStream(source)){
  int[] units={8,1,18,9,15,22,6,12,5};
  for(int j=0;j<units.Length;j++){
  int x=j%3*500,y=j/3*333;

@@ -1,0 +1,9 @@
+/dist/
+/artifacts/
+.vs/
+*.user
+*.suo
+*.exe
+*.zip
+*.pdb
+Thumbs.db
