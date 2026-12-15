@@ -32,7 +32,7 @@ fn head(ui: &mut Ui, t: &str) {
     ui.label(Text::new(t).size(12.).strong().color(MINT));
 }
 fn title(ui: &mut Ui) {
-    head(ui, "F C    /    0 6       •       K A M A   R A V E");
+    head(ui, "F C    /    1.1.0       •       K A M A   R A V E");
     ui.label(
         Text::new("FRONTLINE COMMAND")
             .size(28.)
@@ -513,18 +513,12 @@ pub fn battle(
     let mut hover = None;
     if picked.len() == 1 && picked[0].k() == 1 && s.eye.dist < 950. {
         if let Some(pos) = pointer {
-            hover = d
-                .quarters
-                .iter()
-                .position(|q| (q[0] - pos.x).abs() < 17. && (q[1] - pos.y).abs() < 16.);
-            if hover.is_none() {
-                hover = d.quarters.iter().position(|q| {
-                    (q[0] - pos.x).abs() < 130.
-                        && (q[1] - pos.y).abs() < 130.
-                        && point(q[0], q[1], 5.)
-                            .is_some_and(|p| p.distance(cursor) < 12000. / s.eye.dist)
-                });
-            }
+            hover = d.quarter_at(pos, |lot| {
+                point(lot.center.x, lot.center.y, lot.roof)
+                    .map(|p| p.distance(cursor))
+                    .filter(|&gap| gap < (6200. / s.eye.dist).clamp(7., 55.))
+                    .unwrap_or(f32::INFINITY)
+            });
         }
     }
     if g.deploy() {
@@ -590,21 +584,35 @@ pub fn battle(
         if hover != Some(i) && (owner.is_none() || s.eye.dist > 630.) {
             continue;
         }
-        let pts: Vec<_> = [(-21., -19.), (21., -19.), (21., 19.), (-21., 19.)]
-            .iter()
-            .filter_map(|(a, b)| point(q[0] + a, q[1] + b, 1.))
-            .collect();
         let c = owner.map_or(MINT, |u| team(u.side, side));
-        if pts.len() == 4 {
-            painter.add(egui::Shape::convex_polygon(
-                pts,
-                c.gamma_multiply(0.16),
-                Stroke::new(2_f32, c),
-            ));
+        for lot in &d.blocks[i] {
+            let pts: Vec<_> = lot
+                .corners()
+                .iter()
+                .filter_map(|p| point(p.x, p.y, 1.))
+                .collect();
+            if pts.len() == 4 {
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    c.gamma_multiply(0.16),
+                    Stroke::new(2_f32, c),
+                ));
+            }
         }
-        if owner.is_none() {
-            if let Some(p) = point(q[0], q[1], 12.) {
-                tag(&painter, p, "ПКМ • занять квартал", MINT, 169.);
+        if hover == Some(i) {
+            if let Some(p) = point(q[0], q[1], 19.) {
+                let count = d.blocks[i].len();
+                let title = if count == 1 {
+                    "Склад".to_owned()
+                } else {
+                    format!("Квартал • домов {count}")
+                };
+                let action = if owner.is_some() {
+                    "Занято"
+                } else {
+                    "ПКМ — занять"
+                };
+                tag(&painter, p, &format!("{title}   |   {action}"), c, 252.);
             }
         }
     }
@@ -778,7 +786,7 @@ pub fn battle(
             let tex = s.minimap.get_or_insert_with(|| {
                 ctx.load_texture(
                     "map",
-                    egui::ColorImage::from_rgb([360, 180], &d.mini),
+                    egui::ColorImage::from_rgb([d.mini.len() / 540, 180], &d.mini),
                     egui::TextureOptions::LINEAR,
                 )
             });

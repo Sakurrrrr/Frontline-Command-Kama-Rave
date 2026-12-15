@@ -2,19 +2,23 @@ use crate::data::*;
 use bevy::prelude::*;
 use std::io::Read;
 pub const NAMES: [&str; 3] = ["Кама", "Шильна", "Атня"];
+// Crop complete columns on both grids so the original scale and elevations stay intact.
+pub const CUT_PIXELS: usize = 1260;
+pub const CUT_CELLS: usize = 112;
+const CUT_X: f32 = 2660.;
 const SHILNA: Points = [
-    (4810., 3320., "Б. ШИЛЬНА"),
-    (5780., 720., "САДЫ"),
-    (7950., 2060., "М. ШИЛЬНА"),
-    (6620., 4150., "ПОЛЯ"),
-    (9470., 3530., "ЛИТЕЙЩИК"),
-    (3590., 2330., "ОПУШКА"),
-    (900., 1320., "ВВОД A"),
-    (1240., 3220., "ВВОД B"),
-    (2180., 4680., "ВВОД C"),
-    (9580., 540., "ВВОД D"),
-    (10700., 2220., "ВВОД E"),
-    (10550., 4310., "ВВОД F"),
+    (2150., 3320., "Б. ШИЛЬНА"),
+    (3120., 720., "САДЫ"),
+    (5290., 2060., "М. ШИЛЬНА"),
+    (3960., 4150., "ПОЛЯ"),
+    (6810., 3530., "ЛИТЕЙЩИК"),
+    (930., 2330., "ОПУШКА"),
+    (830., 860., "ВВОД A"),
+    (690., 3380., "ВВОД B"),
+    (1380., 4530., "ВВОД C"),
+    (6920., 540., "ВВОД D"),
+    (8040., 2220., "ВВОД E"),
+    (7890., 4310., "ВВОД F"),
 ];
 const ATNYA: Points = [
     (1880., 2060., "КУЮК"),
@@ -42,7 +46,7 @@ pub fn load(map: usize) -> (Data, Geometry) {
     };
     d.map = map;
     (d.width, d.height, d.points) = if map == 1 {
-        (11400., 5400., SHILNA)
+        (11400. - CUT_X, 5400., SHILNA)
     } else {
         (9600., 4800., ATNYA)
     };
@@ -51,20 +55,39 @@ pub fn load(map: usize) -> (Data, Geometry) {
         .read_to_end(&mut raw)
         .unwrap();
     let w = d.pixels();
-    let h = w / 2;
+    let h = d.pixel_rows();
     let side = d.grid();
-    let skip = w / 360;
-    d.ground.resize((side + 1) * (side / 2 + 1), 0.);
+    let skip = h / 180;
+    d.ground.resize((side + 1) * (d.grid_rows() + 1), 0.);
     g.pixels.resize(w * h * 4, 255);
-    d.surface = raw[..w * h].to_vec();
-    let rest = &raw[w * h..];
-    let num = |p: &[u8]| f32::from_le_bytes(p[..4].try_into().unwrap());
-    for (z, p) in d.ground.iter_mut().zip(rest.chunks_exact(4)) {
-        *z = num(p);
+    let (cut, cells) = if map == 1 {
+        (CUT_PIXELS, CUT_CELLS)
+    } else {
+        (0, 0)
+    };
+    let (surface, rest) = raw.split_at((w + cut) * h);
+    d.surface.reserve(w * h);
+    for row in surface.chunks_exact(w + cut) {
+        d.surface.extend_from_slice(&row[cut..]);
     }
-    d.quarters.clear();
-    for p in rest[d.ground.len() * 4..].chunks_exact(if map == 1 { 16 } else { 13 }) {
-        let (x, y) = (num(p), num(&p[4..]));
+    let stride = (side + cells + 1) * 4;
+    let (terrain, buildings) = rest.split_at(stride * (d.grid_rows() + 1));
+    let num = |p: &[u8]| f32::from_le_bytes(p[..4].try_into().unwrap());
+    for (line, row) in d
+        .ground
+        .chunks_exact_mut(side + 1)
+        .zip(terrain.chunks_exact(stride))
+    {
+        for (z, p) in line.iter_mut().zip(row[cells * 4..].chunks_exact(4)) {
+            *z = num(p);
+        }
+    }
+
+    for p in buildings.chunks_exact(if map == 1 { 16 } else { 13 }) {
+        let (x, y) = (num(p) - if map == 1 { CUT_X } else { 0. }, num(&p[4..]));
+        if map == 1 && x < 25. {
+            continue;
+        }
         d.homes.push((
             x,
             y,
@@ -76,8 +99,8 @@ pub fn load(map: usize) -> (Data, Geometry) {
                 [0; 3]
             },
         ));
-        d.quarters.push([x, y, y + 17.]);
     }
+    d.group_houses(d.homes.iter().map(crate::quarters::Lot::regional).collect());
     g.roads.clear();
     g.instances.clear();
     d.woods.clear();
@@ -89,7 +112,7 @@ pub fn load(map: usize) -> (Data, Geometry) {
     if map == 1 {
         for j in 0..10 {
             for z in [944., 1007.] {
-                let x = (3850. + j as f32 * 8.6) * d.width / w as f32;
+                let x = (3850. - CUT_PIXELS as f32 + j as f32 * 8.6) * d.width / w as f32;
                 let y = z * d.height / h as f32;
                 if d.surface[d.index(x, y)] != 6 {
                     g.instances.push(Instance {

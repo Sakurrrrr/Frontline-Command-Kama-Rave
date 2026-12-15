@@ -21,7 +21,10 @@ fn game() -> Game {
 fn catalog() {
     let d = data();
     assert_eq!(d.cards.len(), 337);
-    assert_eq!(d.quarters.len(), QUARTERS);
+    assert_eq!(d.blocks.len(), d.quarters.len());
+    let residential = &d.blocks[..d.blocks.len() - POINTS.len()];
+    assert!(residential.iter().all(|b| (4..=8).contains(&b.len())));
+    assert_eq!(residential.iter().map(Vec::len).sum::<usize>(), 163);
     for p in presets() {
         assert!(valid(&p));
     }
@@ -53,15 +56,49 @@ fn transport() {
     }
     assert_eq!(g.units[index].passenger, p.passenger);
     g.order(d, 0, Order::Unload(p.passenger));
-    g.units[index].x = d.quarters[QUARTERS - 1][0] + 24.;
-    g.units[index].y = d.quarters[QUARTERS - 1][1];
-    g.order(d, 0, Order::Enter(p.id, QUARTERS - 1));
+    g.units[index].x = d.quarters[d.quarters.len() - 1][0] + 24.;
+    g.units[index].y = d.quarters[d.quarters.len() - 1][1];
+    g.order(d, 0, Order::Enter(p.id, d.quarters.len() - 1));
     for _ in 0..60 {
         g.step(d, 0.05, false);
     }
-    assert_eq!(g.units[index].house, Some(QUARTERS - 1));
+    assert_eq!(g.units[index].house, Some(d.quarters.len() - 1));
     g.order(d, 0, Order::Move(p.id, 123., 123.));
     assert!(g.units[index].house.is_none());
+}
+#[test]
+fn residential_occupancy() {
+    let d = data();
+    let mut g = game();
+    let mut a = g
+        .units
+        .iter()
+        .find(|u| u.side == 0 && u.k() == 1)
+        .unwrap()
+        .clone();
+    a.passenger = 0;
+    a.x = d.quarters[0][0];
+    a.y = d.quarters[0][1];
+    a.stop();
+    let mut b = a.clone();
+    b.id = 98765;
+    b.x += 26.;
+    b.stop();
+    g.units = vec![a.clone(), b.clone()];
+    let target = |i: usize| {
+        d.quarter_at(d.blocks[0][i].center, |_| f32::INFINITY)
+            .unwrap()
+    };
+    assert_eq!(target(0), 0);
+    assert_eq!(target(3), 0);
+    g.order(d, 0, Order::Enter(a.id, target(0)));
+    g.step(d, 0.05, false);
+    assert_eq!(g.units[0].house, Some(0));
+    g.order(d, 0, Order::Enter(b.id, target(3)));
+    assert_eq!(g.units[1].enter, None);
+    g.order(d, 0, Order::Move(a.id, a.x, d.quarters[0][2]));
+    g.order(d, 0, Order::Enter(b.id, target(3)));
+    assert_eq!(g.units[1].enter, Some(0));
 }
 #[test]
 fn command_and_ai() {
@@ -243,6 +280,28 @@ fn ai_opens_route() {
 fn all_model_variants() {
     let (_, g) = Data::load();
     for (model, s) in g.models.iter().skip(9).enumerate() {
+        let check = |shape: &data::Shape| {
+            assert!(!shape.faces.is_empty(), "{model}");
+            assert!(shape.points.iter().all(|p| p.is_finite()));
+            assert!(shape
+                .faces
+                .iter()
+                .all(|f| f[..3].iter().all(|&i| i < shape.points.len())));
+        };
+        if let Some(full) = scene::fleet::custom(model + 9) {
+            check(&full);
+            check(&scene::finish::seams(&full, model));
+            if scene::fleet::split(model) {
+                let a = scene::fleet::custom(model + 1009).unwrap();
+                let b = scene::fleet::custom(model + 2009).unwrap();
+                check(&a);
+                check(&b);
+                assert_eq!(a.faces.len() + b.faces.len(), full.faces.len());
+            }
+            continue;
+        }
+        check(s);
+        check(&scene::finish::seams(s, model));
         let kit = scene::kit(model, s);
         assert!(!kit.faces.is_empty() && kit.points.iter().all(|p| p.is_finite()));
         if matches!(model % 24 / 3, 2 | 3) {
@@ -255,22 +314,61 @@ fn all_model_variants() {
 }
 
 #[test]
+fn fleet_labels() {
+    let mut ids = std::collections::HashSet::new();
+    for (m, name) in scene::fleet::SHEET {
+        assert!(ids.insert(m));
+        assert_eq!(data().cards[m].name, name);
+        assert!(scene::fleet::custom(m + 9).is_some());
+        if m % 24 / 3 == 5 {
+            assert_eq!(data().cards[m - 12].transport, name);
+        }
+    }
+}
+#[test]
 fn regional_maps() {
     for id in 1..=2 {
         let (d, _) = maps::load(id);
         assert!(d.width > WIDTH && d.height > HEIGHT);
-        assert_eq!(d.surface.len(), d.pixels() * d.pixels() / 2);
-        assert_eq!(d.ground.len(), (d.grid() + 1) * (d.grid() / 2 + 1));
+        assert_eq!(d.surface.len(), d.pixels() * d.pixel_rows());
+        assert_eq!(d.ground.len(), (d.grid() + 1) * (d.grid_rows() + 1));
         assert_eq!(d.index(d.width, d.height), d.surface.len() - 1);
         assert!(d.height(d.width, d.height).is_finite());
         if id == 1 {
-            assert!(d.homes.len() > 8000);
+            assert_eq!(d.homes.len(), 7229);
+            assert_eq!((d.width, d.height), (8740., 5400.));
+            assert!(d.homes.iter().all(|h| h.0 >= 25. && h.0 < d.width));
+            for i in 0..12 {
+                for (x, y) in game::polygon(&d, i) {
+                    assert!(x > 0. && x < d.width && y > 0. && y < d.height);
+                }
+            }
             assert!(d.surface.contains(&9));
-            assert!(d.homes.iter().filter(|h| h.4[0] > 0).count() > 4000);
+            assert!(d.homes.iter().filter(|h| h.4[0] > 0).count() == 3459);
         }
-        assert!(d.homes.len() > 900 && d.homes.len() == d.quarters.len());
+        assert!(d.homes.len() > 900);
+        assert_eq!(d.blocks.len(), d.quarters.len());
+        assert!(d.blocks.iter().all(|b| (4..=8).contains(&b.len())));
+        let assigned = d.blocks.iter().map(Vec::len).sum::<usize>();
+        println!("{assigned} of {} homes", d.homes.len());
+        assert!(assigned * 10 >= d.homes.len() * 9);
+        let largest = d
+            .blocks
+            .iter()
+            .flat_map(|b| {
+                b.iter()
+                    .flat_map(|a| b.iter().map(move |c| a.center.distance(c.center)))
+            })
+            .fold(0., f32::max);
+        assert!(largest <= quarters::MAX_SPAN);
+        println!("Map {id}: {} blocks, max span {largest}", d.blocks.len());
+        for (i, b) in d.blocks.iter().enumerate().step_by(19) {
+            for lot in b {
+                assert_eq!(d.quarter_at(lot.center, |_| f32::INFINITY), Some(i));
+            }
+        }
         assert!(d.ground.iter().all(|v| v.is_finite() && *v >= 0.));
-        assert_eq!(d.mini.len(), 360 * 180 * 3);
+        assert_eq!(d.mini.len(), (if id == 1 { 276 } else { 360 }) * 180 * 3);
         for code in [4, 6, 7, 8] {
             assert!(d.surface.contains(&code));
         }

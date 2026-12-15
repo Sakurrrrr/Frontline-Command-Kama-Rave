@@ -14,6 +14,7 @@ pub struct Art {
     cache: HashMap<usize, Handle<Mesh>>,
     paint: Handle<StandardMaterial>,
     livery: Handle<StandardMaterial>,
+    digital: Handle<StandardMaterial>,
     burned: Handle<StandardMaterial>,
     tree: Vec<Handle<Mesh>>,
     trees: Vec<Instance>,
@@ -83,7 +84,7 @@ pub fn setup(
     }
     let (d, g) = crate::maps::load(s.map);
     let nx = d.grid();
-    let ny = nx / 2;
+    let ny = d.grid_rows();
     let dx = d.width / nx as f32;
     let dy = d.height / ny as f32;
     let use_gpu = RenderAssetUsages::RENDER_WORLD;
@@ -99,7 +100,7 @@ pub fn setup(
     let tex = images.add(Image::new(
         Extent3d {
             width: d.pixels() as u32,
-            height: (d.pixels() / 2) as u32,
+            height: d.pixel_rows() as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -281,11 +282,12 @@ pub fn setup(
         cull_mode: None,
         ..default()
     });
-    let mut pattern = Vec::with_capacity(256 * 256 * 4);
-    for j in 0..256 {
-        for i in 0..256 {
-            let x = i as f32 / 256.;
-            let y = j as f32 / 256.;
+    const SIZE: u32 = 512;
+    let mut pattern = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let x = i as f32 / SIZE as f32;
+            let y = j as f32 / SIZE as f32;
             let mut f = 0.;
             for (n, weight) in [(5., 0.54), (12., 0.26), (24., 0.14), (55., 0.06)] {
                 let sample = |a: f32, b: f32| crate::fx::noise((a + 2.) * n, (b + 2.) * n);
@@ -300,14 +302,22 @@ pub fn setup(
             } else {
                 241.
             };
-            let tone = (base + crate::fx::hash(j * 256 + i) * 12.) as u8;
-            pattern.extend([tone, tone, tone, 255]);
+            let grain = crate::fx::hash(j * SIZE + i);
+            let grit = crate::fx::hash((j / 5) * SIZE + i / 5);
+            let tone = (base - 19. + grain * 35. + grit * 19.) as u8;
+            let earth = if f > 0.54 { 13 } else { 0 };
+            pattern.extend([
+                tone,
+                tone.saturating_sub(earth / 2),
+                tone.saturating_sub(earth),
+                255,
+            ]);
         }
     }
     let mut fabric = Image::new(
         Extent3d {
-            width: 256,
-            height: 256,
+            width: SIZE,
+            height: SIZE,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -319,6 +329,31 @@ pub fn setup(
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         ..ImageSamplerDescriptor::linear()
+    });
+    let mut digital_fabric = fabric.clone();
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let pixel = (j * SIZE + i) as usize * 4;
+            let sample = ((j / 9 * 9) * SIZE + i / 9 * 9) as usize * 4;
+            let tone = fabric.data[sample] as f32;
+            let grain = (crate::fx::hash(j * SIZE + i) - 0.5) * 39.;
+            let tint = if tone < 188. {
+                [0.61, 0.72, 0.69]
+            } else if tone < 226. {
+                [0.88, 1., 0.96]
+            } else {
+                [1.16, 1.05, 0.98]
+            };
+            for k in 0..3 {
+                digital_fabric.data[pixel + k] = (tone * tint[k] + grain) as u8;
+            }
+        }
+    }
+    let digital = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(digital_fabric)),
+        unlit: true,
+        cull_mode: None,
+        ..default()
     });
     let livery = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(fabric)),
@@ -335,6 +370,7 @@ pub fn setup(
     commands.insert_resource(Art {
         burned,
         livery,
+        digital,
         models: g.models,
         cache: default(),
         paint,
@@ -360,10 +396,20 @@ pub fn setup(
     ));
 }
 impl Art {
+    fn coating(&self, m: usize) -> Handle<StandardMaterial> {
+        if m / 48 == 1 {
+            self.digital.clone()
+        } else {
+            self.livery.clone()
+        }
+    }
     fn model(&mut self, model: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
         if !self.cache.contains_key(&model) {
             let generated;
-            let shape = if model >= 3000 {
+            let bespoke = crate::scene::fleet::custom(model);
+            let shape = if let Some(ref mesh) = bespoke {
+                mesh
+            } else if model >= 3000 {
                 generated = crate::scene::distant_squad(model - 3000);
                 &generated
             } else if model >= 1000 {
@@ -375,7 +421,7 @@ impl Art {
             let mut v = vec![];
             let mut c = vec![];
             add_shape(shape, &mut v, &mut c, Vec3::ZERO, 1.);
-            if model >= 9 && model < 2000 {
+            if bespoke.is_none() && model >= 9 && model < 2000 {
                 add_shape(
                     &crate::scene::kit(model % 1000 - 9, shape),
                     &mut v,
@@ -384,13 +430,22 @@ impl Art {
                     1.,
                 );
             }
+            if model < 3000 && model % 1000 >= 9 {
+                let trim = crate::scene::finish::seams(shape, model % 1000 - 9);
+                add_shape(&trim, &mut v, &mut c, Vec3::ZERO, 1.);
+            }
             let uv: Vec<[f32; 2]> = v
                 .iter()
                 .map(|p| [(p[0] + p[1] * 0.55) / 17., (p[2] + p[1] * 0.82) / 17.])
                 .collect();
-            for rgb in &mut c {
+            for (p, rgb) in v.iter().zip(&mut c) {
+                let exposure = 0.82 + 0.68 * (p[1] / 5.).clamp(0., 1.);
+                let dust = (1. - p[1] / 3.6).clamp(0., 1.);
+                for i in 0..3 {
+                    rgb[i] += dust * [0.042, 0.033, 0.023][i];
+                }
                 for channel in &mut rgb[..3] {
-                    *channel *= 1.44;
+                    *channel *= exposure;
                 }
             }
             let h = meshes.add(geometry(v, c).with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv));
@@ -507,7 +562,7 @@ pub fn draw(
                 let mat = if burned {
                     art.burned.clone()
                 } else {
-                    art.livery.clone()
+                    art.coating(model)
                 };
                 let tr = Transform::from_xyz(p.x, d.height(p.x, p.z), p.z)
                     .with_scale(Vec3::splat(SCALE[model % 24 / 3]))
@@ -541,7 +596,7 @@ pub fn draw(
                 let (m, mat) = if model == usize::MAX {
                     (art.shadow.clone(), art.shade.clone())
                 } else {
-                    (art.model(model, &mut meshes), art.livery.clone())
+                    (art.model(model, &mut meshes), art.coating(u.model))
                 };
                 commands.spawn((Mesh3d(m), MeshMaterial3d(mat), tr, Part(u.id, index)));
             };
@@ -625,7 +680,7 @@ pub fn draw(
                         0.045 * motion
                     });
                 }
-                if matches!(k, 2 | 3) {
+                if crate::scene::fleet::split(u.model) {
                     part(0, 1009 + u.model, body);
                     let mut top = body;
                     top.rotation *= Quat::from_rotation_y(

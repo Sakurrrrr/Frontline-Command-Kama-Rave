@@ -1,4 +1,6 @@
 //! Procedural detail meshes, merged into the terrain or cached per model.
+pub mod finish;
+pub mod fleet;
 use crate::data::*;
 use bevy::prelude::*;
 
@@ -63,8 +65,8 @@ pub fn park(d: &Data) -> Shape {
     };
     for z in [958., 994.] {
         for x in [3863., 3886., 3914.] {
-            let x = x * d.width / d.pixels() as f32;
-            let y = z * 2. * d.height / d.pixels() as f32;
+            let x = (x - crate::maps::CUT_PIXELS as f32) * d.width / d.pixels() as f32;
+            let y = z * d.height / d.pixel_rows() as f32;
             b.origin = Vec3::new(x, d.height(x, y), y);
             b.block([0., 0.55, 0.], [3.6, 0.18, 0.78], 0x925b31);
             b.block([0., 1.05, 0.37], [3.6, 0.65, 0.14], 0x855536);
@@ -246,6 +248,13 @@ pub fn kit(model: usize, s: &Shape) -> Shape {
     let width = s.points.iter().map(|p| p.z.abs()).fold(0., f32::max);
     let cloth = [0x636040, 0x565638, 0x465141][model % 3];
     if k == 1 {
+        for side in [-1., 1.] {
+            b.block([-1.18, 4.14, side * 0.94], [0.48, 0.84, 0.34], 0x383d2d);
+            b.block([0.87, 4.18, side * 0.36], [0.26, 0.69, 0.53], cloth);
+            b.block([0.92, 4.37, side * 0.36], [0.24, 0.14, 0.57], 0x393e30);
+            b.block([0., 5.14, side * 0.62], [1.87, 0.18, 0.22], 0x474739);
+        }
+        b.block([-1.13, 5.24, 0.], [0.66, 0.34, 1.81], 0x87815e);
         b.block([-1.06, 4.36, 0.], [0.7, 1.68, 1.72], cloth);
         b.block([-1.45, 4.12, 0.], [0.22, 0.76, 1.45], 0x484936);
         for z in [-0.52, 0.52] {
@@ -256,6 +265,20 @@ pub fn kit(model: usize, s: &Shape) -> Shape {
             b.block([-1.27, 5.9, 0.64], [0.05, 2., 0.05], 0x272925);
         }
     } else if k < 6 {
+        for side in [-1., 1.] {
+            for j in 0..8 {
+                b.block(
+                    [-7.8 + j as f32 * 0.33, 4.87, side * (width - 0.8)],
+                    [0.17, 0.14, 0.83],
+                    0x34362e,
+                );
+            }
+            b.block(
+                [0., 3.86, side * (width - 0.1)],
+                [16.4, 0.17, 0.23],
+                0x262724,
+            );
+        }
         let heavy = matches!(k, 2 | 3);
         let h = if heavy { 3.9 } else { 3.35 };
         let x = if k == 0 { 7.1 } else { 8.65 };
@@ -300,7 +323,26 @@ pub fn kit(model: usize, s: &Shape) -> Shape {
                 [1., 0.32, 0.45],
                 if sign < 0. { 0xff3d22 } else { 0x32ec83 },
             );
+            if k == 7 {
+                let edge = s
+                    .points
+                    .iter()
+                    .max_by(|a, b| (sign * a.z).total_cmp(&(sign * b.z)))
+                    .unwrap();
+                b.block([edge.x, edge.y, edge.z], [1.54, 0.17, 0.14], 0x454947);
+                b.block(
+                    [edge.x + 0.69, edge.y, edge.z],
+                    [0.32, 0.23, 0.24],
+                    if sign < 0. { 0xff4630 } else { 0x49ff80 },
+                );
+            }
             if k == 6 {
+                b.block(
+                    [-1.9, 5.73, sign * (z - 0.08)],
+                    [2.77, 1.27, 0.19],
+                    0x66675a,
+                );
+                b.block([-1.86, 5., sign * z], [2.77, 0.11, 0.21], 0x252928);
                 for j in 0..6 {
                     b.block(
                         [-3. + j as f32 * 0.42, 5.7, sign * z],

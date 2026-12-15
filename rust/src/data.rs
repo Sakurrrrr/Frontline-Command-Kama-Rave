@@ -20,8 +20,7 @@ pub const ROLES: [&str; 8] = [
     "Авиация",
 ];
 pub const WORLD: f32 = 4. / 3.;
-#[cfg(test)]
-pub const QUARTERS: usize = 48 + POINTS.len();
+
 pub fn site(x: f32, z: f32) -> (f32, f32) {
     (
         x + if x < WIDTH / 2. { -115. } else { 115. },
@@ -99,6 +98,7 @@ pub struct Data {
     pub homes: Vec<Home>,
     pub cards: Vec<Card>,
     pub ground: Vec<f32>,
+    pub blocks: Vec<Vec<crate::quarters::Lot>>,
     pub quarters: Vec<[f32; 3]>,
     pub woods: Vec<bool>,
     pub mini: Vec<u8>,
@@ -156,6 +156,12 @@ impl Data {
                     .collect(),
             })
             .collect();
+        for (i, label) in crate::scene::fleet::SHEET {
+            cards[i].name = label.into();
+            if i % 24 / 3 == 5 {
+                cards[i - 12].transport = label.into();
+            }
+        }
         cards.push(Card {
             name: "КШМ • ШТАБ".into(),
             transport: String::new(),
@@ -180,22 +186,12 @@ impl Data {
             }
         }
         let ground = (0..241 * 121).map(|_| r.f()).collect();
-        let mut quarters: Vec<_> = (0..r.n())
-            .map(|_| {
-                [
-                    r.n() as f32 * WORLD,
-                    r.n() as f32 * WORLD,
-                    r.n() as f32 * WORLD,
-                ]
-            })
-            .collect();
-        for &(x, z, _) in &POINTS {
-            let (a, b) = site(x, z);
-            quarters.push([a - 14., b - 9., b + 13.]);
-        }
+        // Skip legacy garrison anchors. The visible houses define the groups.
+        let anchors = r.n();
+        r.take(anchors * 12);
         let scenery = (0..19).map(|_| r.shape()).collect();
         let mut woods = vec![false; 3600 * 1800];
-        let instances = (0..r.n())
+        let instances: Vec<_> = (0..r.n())
             .filter_map(|_| {
                 let kind = r.n();
                 let x = r.f();
@@ -234,20 +230,38 @@ impl Data {
             .collect();
         let models = (0..345).map(|_| r.shape()).collect();
         assert!(r.0.is_empty());
+        let mut data = Self {
+            cards,
+            ground,
+            quarters: vec![],
+            blocks: vec![],
+            map: 0,
+            width: WIDTH,
+            height: HEIGHT,
+            points: POINTS,
+            surface: vec![],
+            homes: vec![],
+            woods,
+            mini,
+        };
+        data.group_houses(
+            instances
+                .iter()
+                .filter(|o| (12..18).contains(&o.kind))
+                .map(|o| {
+                    crate::quarters::Lot::new(
+                        o.pos.x,
+                        o.pos.z,
+                        0.,
+                        14. * o.size,
+                        8. * o.size,
+                        9. * o.size,
+                    )
+                })
+                .collect(),
+        );
         (
-            Self {
-                cards,
-                ground,
-                quarters,
-                map: 0,
-                width: WIDTH,
-                height: HEIGHT,
-                points: POINTS,
-                surface: vec![],
-                homes: vec![],
-                woods,
-                mini,
-            },
+            data,
             Geometry {
                 pixels,
                 scenery,
@@ -261,7 +275,8 @@ impl Data {
         let n = self.grid();
         let stride = n + 1;
         let x = (x * n as f32 / self.width).clamp(0., n as f32 - 0.001);
-        let y = (y * (n / 2) as f32 / self.height).clamp(0., (n / 2) as f32 - 0.001);
+        let y =
+            (y * self.grid_rows() as f32 / self.height).clamp(0., self.grid_rows() as f32 - 0.001);
         let i = y as usize * stride + x as usize;
         let z = &self.ground[i..];
         let (a, b) = (x.fract(), y.fract());
@@ -273,21 +288,37 @@ impl Data {
     }
     pub fn grid(&self) -> usize {
         if self.map == 1 {
-            480
+            480 - crate::maps::CUT_CELLS
         } else {
             240
         }
     }
+    pub fn grid_rows(&self) -> usize {
+        if self.map == 1 {
+            240
+        } else {
+            120
+        }
+    }
+    pub fn pixel_rows(&self) -> usize {
+        if self.map == 1 {
+            2700
+        } else {
+            1800
+        }
+    }
     pub fn pixels(&self) -> usize {
         if self.map == 1 {
-            5400
+            5400 - crate::maps::CUT_PIXELS
         } else {
             3600
         }
     }
     pub fn index(&self, x: f32, y: f32) -> usize {
         let w = self.pixels();
-        (y * (w / 2) as f32 / self.height).clamp(0., (w / 2 - 1) as f32) as usize * w
+        (y * self.pixel_rows() as f32 / self.height).clamp(0., (self.pixel_rows() - 1) as f32)
+            as usize
+            * w
             + (x * w as f32 / self.width).clamp(0., (w - 1) as f32) as usize
     }
     pub fn forest(&self, x: f32, y: f32) -> bool {

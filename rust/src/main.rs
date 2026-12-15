@@ -4,6 +4,7 @@ mod fx;
 mod game;
 mod maps;
 mod net;
+mod quarters;
 mod render;
 mod scene;
 mod ui;
@@ -453,9 +454,47 @@ fn control(
                     .observe(save_to_disk(name));
             }
         }
+        if s.frame == 350 {
+            let (x, y, _) = d.points[2];
+            let (i, q) = d
+                .quarters
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| d.blocks[*i].len() == 6)
+                .min_by_key(|(_, q)| ((q[0] - x).hypot(q[1] - y)) as i32)
+                .unwrap();
+            let g = s.game.as_mut().unwrap();
+            let mut u = g.units[0].clone();
+            u.id = 80000;
+            u.cmd = false;
+            u.model = 3;
+            u.house = Some(i);
+            u.x = q[0];
+            u.y = q[1];
+            u.passenger = 0;
+            u.stop();
+            g.units.push(u);
+            s.paused = true;
+            s.eye = Eye {
+                x: q[0],
+                y: q[1],
+                dist: 163.,
+                pitch: 0.91,
+                yaw: 0.21,
+            };
+        }
+        if s.frame == 360 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk("quarter.png"));
+        }
+        if s.frame == 364 {
+            s.game.as_mut().unwrap().units.retain(|u| u.id != 80000);
+            s.eye.dist = 235.;
+        }
         if s.frame == 372 {
             s.eye = Eye {
-                x: 8212.,
+                x: 5552.,
                 y: 1950.,
                 dist: 260.,
                 pitch: 0.96,
@@ -502,7 +541,43 @@ fn control(
                     .observe(save_to_disk(name));
             }
         }
-        if s.frame >= 462 {
+        if s.frame == 450 {
+            s.reset();
+            s.map = 0;
+        }
+        if s.frame == 458 {
+            s.start(&d, 3, presets()[0].clone());
+            s.paused = true;
+        }
+        if (459..571).contains(&s.frame) {
+            let i = ((s.frame - 459) / 7) as usize;
+            let m = scene::fleet::SHEET[i].0;
+            let g = s.game.as_mut().unwrap();
+            g.units.truncate(1);
+            g.cues.clear();
+            let u = &mut g.units[0];
+            u.id = 5000 + m as u32;
+            u.model = m;
+            u.x = 162.;
+            u.y = 1160.;
+            u.yaw = 2.39;
+            u.swivel = 0.;
+            u.cmd = false;
+            u.moving = false;
+            s.eye = Eye {
+                x: 162.,
+                y: 1158.,
+                dist: if m % 24 / 3 == 2 { 17. } else { 13. },
+                pitch: 0.39,
+                yaw: 0.,
+            };
+            if (s.frame - 459) % 7 == 5 {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(format!("vehicle-{i}.png")));
+            }
+        }
+        if s.frame >= 585 {
             exit.send(AppExit::Success);
         }
     }

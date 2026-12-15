@@ -21,7 +21,7 @@ pub struct Link {
     rx: Mutex<Receiver<Result<Message, String>>>,
 }
 const PORT: u16 = 38471;
-const PROTOCOL: u32 = 0x06000000;
+const PROTOCOL: u32 = 0x07020000;
 fn packet(t: &mut TcpStream, m: &Message) -> io::Result<()> {
     let b = bincode::options()
         .serialize(m)
