@@ -10,6 +10,8 @@ use bevy::{
 use std::collections::{HashMap, HashSet};
 #[derive(Resource)]
 pub struct Art {
+    local: HashMap<usize, Shape>,
+    pack: crate::fleet_pack::Pack,
     models: Vec<Shape>,
     cache: HashMap<usize, Handle<Mesh>>,
     paint: Handle<StandardMaterial>,
@@ -63,6 +65,42 @@ fn shape_mesh(s: &Shape) -> Mesh {
 pub struct Terrain;
 #[derive(Component)]
 pub struct Neighborhood(Vec2);
+#[derive(Component)]
+pub struct Canopy;
+const GROVE: f32 = 180.;
+fn grove_center(p: Vec3) -> Vec2 {
+    ((Vec2::new(p.x, p.z) / GROVE).floor() + Vec2::splat(0.5)) * GROVE
+}
+fn distant_woods(trees: &[Instance], models: &[Shape]) -> HashMap<(i32, i32), Shape> {
+    let dimensions: Vec<_> = models[..12]
+        .iter()
+        .map(|m| m.points.iter().fold(Vec3::ZERO, |a, p| a.max(p.abs())))
+        .collect();
+    let mut groups = HashMap::new();
+    for (i, t) in trees.iter().enumerate() {
+        let cell = grove_center(t.pos);
+        let mesh = groups
+            .entry((cell.x as i32, cell.y as i32))
+            .or_insert_with(|| Shape {
+                points: vec![],
+                faces: vec![],
+            });
+        let base = mesh.points.len();
+        let size = dimensions[t.kind] * t.size;
+        let col = [0x43562c, 0x354824, 0x596830, 0x364929, 0x546434, 0x44582e][(i + t.kind) % 6];
+        mesh.points
+            .extend([t.pos + Vec3::Y * size.y, t.pos + Vec3::Y * size.y * 0.09]);
+        for j in 0..5 {
+            let (s, c) = (j as f32 * std::f32::consts::TAU / 5. + i as f32 * 0.37).sin_cos();
+            mesh.points.push(t.pos + Vec3::new(s, 0.44, c) * size);
+            let k = base + 2 + j;
+            let l = base + 2 + (j + 1) % 5;
+            mesh.faces
+                .extend([[base, k, l, col], [base + 1, l, k, col - 0x101007]]);
+        }
+    }
+    groups
+}
 pub fn setup(
     old: Option<Res<Data>>,
     s: Res<State>,
@@ -82,7 +120,8 @@ pub fn setup(
     if let Some((e, _)) = meadow.as_ref().and_then(|m| m.mesh.as_ref()) {
         commands.entity(*e).despawn();
     }
-    let (d, g) = crate::maps::load(s.map);
+    let (d, mut g) = crate::maps::load(s.map);
+    let local = crate::local_models::load(&mut g);
     let nx = d.grid();
     let ny = d.grid_rows();
     let dx = d.width / nx as f32;
@@ -97,6 +136,7 @@ pub fn setup(
         cell: None,
         mesh: None,
     });
+    crate::scene::shadows::bake(&d, &mut g.pixels, &g.instances, &g.scenery);
     let tex = images.add(Image::new(
         Extent3d {
             width: d.pixels() as u32,
@@ -195,7 +235,7 @@ pub fn setup(
             );
         }
         add_shape(
-            &crate::scene::sites(&d),
+            &crate::scene::sites(&d, &local.sites),
             &mut pts,
             &mut cols,
             Vec3::ZERO,
@@ -213,14 +253,14 @@ pub fn setup(
                 .push(home);
         }
         for (&(gx, gy), group) in &blocks {
-            let trim = shape_mesh(&crate::scene::village(&d, group, true));
+            let trim = shape_mesh(&crate::scene::village(&d, group, true, &local.buildings));
             commands.spawn((
                 Terrain,
                 Neighborhood(Vec2::new(gx as f32 * 400. + 200., gy as f32 * 400. + 200.)),
                 Mesh3d(meshes.add(trim)),
                 MeshMaterial3d(paint.clone()),
             ));
-            let mesh = shape_mesh(&crate::scene::village(&d, group, false));
+            let mesh = shape_mesh(&crate::scene::village(&d, group, false, &local.buildings));
             commands.spawn((
                 Terrain,
                 Mesh3d(meshes.add(mesh)),
@@ -236,6 +276,15 @@ pub fn setup(
         if obj.kind < 12 {
             trees.push(obj);
         } else {
+            if d.map == 0 && obj.kind < 18 {
+                add_shape(
+                    &crate::scene::yards::kama(&obj, &g.scenery[obj.kind]),
+                    &mut pts,
+                    &mut cols,
+                    obj.pos,
+                    1.,
+                );
+            }
             add_shape(&g.scenery[obj.kind], &mut pts, &mut cols, obj.pos, obj.size);
         }
     }
@@ -270,6 +319,15 @@ pub fn setup(
         MeshMaterial3d(paint.clone()),
         Terrain,
     ));
+    for ((x, y), mesh) in distant_woods(&trees, &g.scenery) {
+        commands.spawn((
+            Terrain,
+            Neighborhood(Vec2::new(x as f32, y as f32)),
+            Canopy,
+            Mesh3d(meshes.add(shape_mesh(&mesh))),
+            MeshMaterial3d(paint.clone()),
+        ));
+    }
     let tree = g.scenery[..12]
         .iter()
         .map(|m| meshes.add(shape_mesh(m)))
@@ -368,6 +426,8 @@ pub fn setup(
         ..default()
     });
     commands.insert_resource(Art {
+        local: local.units,
+        pack: local.pack,
         burned,
         livery,
         digital,
@@ -388,7 +448,7 @@ pub fn setup(
         Projection::Perspective(PerspectiveProjection {
             fov: 0.89,
             near: 0.35,
-            far: 20000.,
+            far: 28000.,
             ..default()
         }),
         bevy::core_pipeline::tonemapping::Tonemapping::None,
@@ -405,9 +465,25 @@ impl Art {
     }
     fn model(&mut self, model: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
         if !self.cache.contains_key(&model) {
+            let cache_id = model;
+            let far = model >= 5000;
+            let model = if far { model - 5000 } else { model };
             let generated;
-            let bespoke = crate::scene::fleet::custom(model);
-            let shape = if let Some(ref mesh) = bespoke {
+            let key = model
+                .checked_sub(9)
+                .filter(|m| !crate::scene::kamaz::applies(m % 1000));
+            let packed = key
+                .filter(|i| !self.local.contains_key(&(i % 1000)))
+                .and_then(|i| self.pack.shape(i));
+            let imported = key.and_then(|i| self.local.get(&i)).or(packed.as_ref());
+            let bespoke = if imported.is_none() {
+                crate::scene::fleet::custom(model)
+            } else {
+                None
+            };
+            let shape = if let Some(mesh) = imported {
+                mesh
+            } else if let Some(ref mesh) = bespoke {
                 mesh
             } else if model >= 3000 {
                 generated = crate::scene::distant_squad(model - 3000);
@@ -420,8 +496,24 @@ impl Art {
             };
             let mut v = vec![];
             let mut c = vec![];
+            let lod;
+            let shape = if far {
+                lod = crate::scene::finish::distant(shape);
+                if lod.faces.is_empty() {
+                    shape
+                } else {
+                    &lod
+                }
+            } else {
+                shape
+            };
             add_shape(shape, &mut v, &mut c, Vec3::ZERO, 1.);
-            if bespoke.is_none() && model >= 9 && model < 2000 {
+            if !far
+                && (imported.is_none() && bespoke.is_none() && model >= 9 && model < 2000
+                    || packed.is_some()
+                        && (1009..1345).contains(&model)
+                        && (model - 1009) % 24 / 3 == 1)
+            {
                 add_shape(
                     &crate::scene::kit(model % 1000 - 9, shape),
                     &mut v,
@@ -430,7 +522,7 @@ impl Art {
                     1.,
                 );
             }
-            if model < 3000 && model % 1000 >= 9 {
+            if !far && model % 1000 >= 9 && (model < 3000 || packed.is_some()) {
                 let trim = crate::scene::finish::seams(shape, model % 1000 - 9);
                 add_shape(&trim, &mut v, &mut c, Vec3::ZERO, 1.);
             }
@@ -439,7 +531,7 @@ impl Art {
                 .map(|p| [(p[0] + p[1] * 0.55) / 17., (p[2] + p[1] * 0.82) / 17.])
                 .collect();
             for (p, rgb) in v.iter().zip(&mut c) {
-                let exposure = 0.82 + 0.68 * (p[1] / 5.).clamp(0., 1.);
+                let exposure = 0.72 + 0.79 * (p[1] / 5.).clamp(0., 1.);
                 let dust = (1. - p[1] / 3.6).clamp(0., 1.);
                 for i in 0..3 {
                     rgb[i] += dust * [0.042, 0.033, 0.023][i];
@@ -449,7 +541,7 @@ impl Art {
                 }
             }
             let h = meshes.add(geometry(v, c).with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv));
-            self.cache.insert(model, h);
+            self.cache.insert(cache_id, h);
         }
         self.cache[&model].clone()
     }
@@ -464,18 +556,40 @@ pub fn draw(
     mut parts: Query<(Entity, &Part, &mut Transform)>,
     mut last_patch: Local<Option<(i32, i32, i32)>>,
     mut forest: Local<HashMap<usize, Entity>>,
-    mut yards: Query<(&Neighborhood, &mut Visibility), Without<Detail>>,
+    mut yards: Query<(&Neighborhood, Option<&Canopy>, &mut Visibility), Without<Detail>>,
     mut detail: Query<&mut Visibility, With<Detail>>,
 ) {
-    for (block, mut v) in &mut yards {
-        let near = block.0.distance(Vec2::new(s.eye.x, s.eye.y)) < if s.low { 480. } else { 850. };
-        *v = if near && s.eye.dist < 1150. {
+    let radius = if s.eye.dist > 2550. {
+        0.
+    } else {
+        (s.eye.dist * 1.35 + 340.).min(if s.low { 520. } else { 1250. })
+    };
+    let patch = (
+        (s.eye.x / 18.) as i32,
+        (s.eye.y / 18.) as i32,
+        (radius / 15.) as i32,
+    );
+    let detailed = |p: Vec2| {
+        p.distance_squared(Vec2::new(patch.0 as f32, patch.1 as f32) * 18.)
+            < (patch.2 as f32 * 15.).powi(2)
+    };
+    for (block, canopy, mut v) in &mut yards {
+        if canopy.is_some() {
+            *v = if detailed(block.0) {
+                Visibility::Hidden
+            } else {
+                Visibility::Visible
+            };
+            continue;
+        }
+        let near = block.0.distance(Vec2::new(s.eye.x, s.eye.y)) < if s.low { 690. } else { 1450. };
+        *v = if near && s.eye.dist < if s.low { 1450. } else { 2300. } {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
     }
-    *detail.single_mut() = if s.eye.dist < 310. && !s.low {
+    *detail.single_mut() = if s.eye.dist < 445. && !s.low {
         Visibility::Visible
     } else {
         Visibility::Hidden
@@ -486,21 +600,11 @@ pub fn draw(
         }
     }
     let mut needed = HashSet::new();
-    let radius = if s.eye.dist > 1800. {
-        0.
-    } else {
-        (s.eye.dist * 1.35 + 235.).min(if s.low { 360. } else { 1050. })
-    };
-    let patch = (
-        (s.eye.x / 18.) as i32,
-        (s.eye.y / 18.) as i32,
-        (radius / 15.) as i32,
-    );
+
     if d.is_changed() || *last_patch != Some(patch) {
         *last_patch = Some(patch);
         for (i, t) in art.trees.iter().enumerate() {
-            let close = radius > 0.
-                && (t.pos.x - s.eye.x).powi(2) + (t.pos.z - s.eye.y).powi(2) < radius * radius;
+            let close = detailed(grove_center(t.pos));
             if close && !forest.contains_key(&i) {
                 let id = commands
                     .spawn((
@@ -578,6 +682,7 @@ pub fn draw(
                 ));
             }
         }
+        let camera_pos = s.eye.transform(&d).translation;
         for u in &game.units {
             if u.passenger != 0 || u.house.is_some() || !game.visible(&d, s.side, u) {
                 continue;
@@ -586,6 +691,17 @@ pub fn draw(
             let scale = SCALE[k];
             let rot = Quat::from_rotation_y(-u.yaw);
             let point = Vec3::new(u.x, d.height(u.x, u.y), u.y);
+            let packed = !crate::scene::kamaz::applies(u.model)
+                && art.pack.has(u.model)
+                && !art.local.contains_key(&u.model);
+            let split = if crate::scene::kamaz::applies(u.model) {
+                false
+            } else if packed {
+                art.pack.split(u.model)
+            } else {
+                art.local.contains_key(&(1000 + u.model))
+                    || (crate::scene::fleet::split(u.model) && !art.local.contains_key(&u.model))
+            };
             let mut part = |index: i32, model: usize, tr: Transform| {
                 let key = (u.id, index);
                 needed.insert(key);
@@ -614,10 +730,7 @@ pub fn draw(
             let motion = if u.moving { 1. } else { 0. };
             if k == 1 {
                 let n = squad(u.model);
-                if !s.edit
-                    && point.distance(s.eye.transform(&d).translation)
-                        > if s.low { 155. } else { 335. }
-                {
+                if !s.edit && point.distance(camera_pos) > if s.low { 185. } else { 435. } {
                     part(
                         90,
                         3000 + n,
@@ -639,15 +752,27 @@ pub fn draw(
                         * Quat::from_rotation_z(-0.09 * motion)
                         * Quat::from_rotation_x(stride * 0.045);
                     let id = j as i32 * 4;
-                    part(id, 9 + u.model, torso);
+                    part(id, (if packed { 1009 } else { 9 }) + u.model, torso);
                     part(id + 1, usize::MAX, shade(p, 0.86, 0.47));
                     for b in 0..2 {
                         let side = b as f32 * 2. - 1.;
                         let hip = Vec3::Y * 3.18 * scale;
-                        let mut leg = at(p + facing * Vec3::Z * side * scale * 0.43);
+                        let mut leg = at(if packed {
+                            p
+                        } else {
+                            p + facing * Vec3::Z * side * scale * 0.43
+                        });
                         leg.rotation = facing * Quat::from_rotation_z(stride * side * 0.55);
                         leg.translation += hip - leg.rotation * hip;
-                        part(id + 2 + b, 2 + game.armies[u.side], leg);
+                        part(
+                            id + 2 + b,
+                            if packed {
+                                (if b == 0 { 2009 } else { 4009 }) + u.model
+                            } else {
+                                2 + game.armies[u.side]
+                            },
+                            leg,
+                        );
                     }
                 }
             } else {
@@ -680,12 +805,18 @@ pub fn draw(
                         0.045 * motion
                     });
                 }
-                if crate::scene::fleet::split(u.model) {
+                let distant =
+                    !s.edit && point.distance(camera_pos) > if s.low { 360. } else { 780. };
+                if distant {
+                    part(91, 5009 + u.model, body);
+                } else if split {
                     part(0, 1009 + u.model, body);
                     let mut top = body;
-                    top.rotation *= Quat::from_rotation_y(
-                        -u.swivel + if s.edit { (t * 0.84).sin() * 0.53 } else { 0. },
-                    );
+                    top.rotation *= Quat::from_rotation_y(if packed && k == 6 {
+                        t * 19.
+                    } else {
+                        -u.swivel + if s.edit { (t * 0.84).sin() * 0.53 } else { 0. }
+                    });
                     part(3, 2009 + u.model, top);
                 } else {
                     part(0, 9 + u.model, body);
@@ -694,7 +825,7 @@ pub fn draw(
                 if u.cmd {
                     part(2, 1, body);
                 }
-                if k == 6 {
+                if k == 6 && !packed {
                     let h = [0.88, 1.04, 1.12, 0.96, 0.86, 1.07]
                         [u.model % 3 + (u.model % 48 / 24) * 3]
                         * 10.4;
@@ -760,11 +891,12 @@ pub fn grass(
             let a = x as f32 + crate::fx::hash(id + 234);
             let z = y as f32 + crate::fx::hash(id + 654);
             let h = d.height(a, z) - 0.055;
+            let patch_factor = 0.65 + 0.65 * crate::fx::noise(a * 0.28, z * 0.28);
             let hue = g as f32 / 160.;
             for k in 0..3 {
                 let f = crate::fx::hash(id * 4 + k);
                 let w = 0.045 + f * 0.04;
-                let height = 0.19 + 0.38 * f;
+                let height = (0.19 + 0.38 * f) * patch_factor;
                 let (sn, cs) = (f * 6.28).sin_cos();
                 let px = a + cs * 0.16;
                 let pz = z + sn * 0.16;
@@ -774,7 +906,12 @@ pub fn grass(
                     [px + cs * 0.15 + 0.075, h + height, pz + sn * 0.14],
                 ]);
                 let base = [0.046 * hue, 0.058 * hue, 0.012, 1.];
-                c.extend([base, base, [0.25 * hue, 0.29 * hue, 0.057, 1.]]);
+                let tip = if f > 0.88 {
+                    [0.54 * hue, 0.39 * hue, 0.088, 1.]
+                } else {
+                    [0.25 * hue, 0.29 * hue, 0.057, 1.]
+                };
+                c.extend([base, base, tip]);
             }
         }
     }

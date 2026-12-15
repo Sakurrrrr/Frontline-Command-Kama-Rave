@@ -192,6 +192,37 @@ fn network() {
         panic!()
     };
     assert_eq!(client.units[0].a, 720.);
+    peer.send(Message::Orders(vec![]));
+    assert!(matches!(wait(&host),Message::Orders(cmd) if cmd.is_empty()));
+    g.cash[1] = 100000.;
+    g.owner[10] = 1;
+    for n in g.decks[1].clone() {
+        for _ in 0..stock(n) {
+            g.order(d, 1, Order::Buy(n, 4));
+        }
+    }
+    assert!(g.count(1) > 48);
+    host.send(Message::Frame(g.view(d, 1)));
+    let Message::Frame(client) = wait(&peer) else {
+        panic!()
+    };
+    assert_eq!(client.count(1), g.count(1));
+    assert_eq!(client.remaining[1], g.remaining[1]);
+    assert!(client.remaining[0].iter().all(|&x| x == 0));
+    peer.send(Message::Orders(vec![Order::Stop(id); client.count(1) * 3]));
+    assert!(matches!(wait(&host), Message::Orders(v) if v.len()>128));
+    // Exercise a snapshot larger than the old 64 KiB wire limit.
+    use bincode::Options;
+    let mut snapshot = g.view(d, 1);
+    let mut copy = snapshot.units[0].clone();
+    while snapshot.units.len() < max_entities() {
+        copy.id += 1_000;
+        snapshot.units.push(copy.clone());
+    }
+    let frame = Message::Frame(snapshot);
+    assert!(bincode::options().serialized_size(&frame).unwrap() > 65536);
+    host.send(frame);
+    assert!(matches!(wait(&peer), Message::Frame(v) if v.units.len()==max_entities()));
 }
 
 #[test]
@@ -215,6 +246,34 @@ fn wreck_visibility_and_lifetime() {
     assert!(g.cues.is_empty());
 }
 
+#[test]
+fn match_stock() {
+    let mut g = game();
+    let d = data();
+    g.owner[7] = 0;
+    let before = g.remaining.clone();
+    assert_eq!(before[0][48], stock(48) - 1);
+    assert_eq!(before[0][3], stock(3) - 1);
+    g.cash[0] = 0.;
+    g.order(d, 0, Order::Buy(3, 1));
+    g.order(d, 0, Order::Buy(usize::MAX, 1));
+    assert_eq!(before, g.remaining);
+    g.cash[0] = 100000.;
+    let start = g.count(0);
+    for _ in 0..before[0][3] {
+        g.order(d, 0, Order::Buy(3, 1));
+    }
+    assert_eq!(g.count(0), start + 2 * before[0][3] as usize);
+    assert!(g.count(0) > 24);
+    assert_eq!(g.remaining[0][15], stock(15));
+    g.units.retain(|u| u.side != 0);
+    let cash = g.cash[0];
+    g.order(d, 0, Order::Buy(3, 1));
+    assert_eq!((cash, 0), (g.cash[0], g.count(0)));
+    g.order(d, 0, Order::Buy(4, 1));
+    assert_eq!(g.count(0), 2);
+    assert_eq!(before[1], g.remaining[1]);
+}
 #[test]
 fn neutral_reinforcements() {
     let d = data();

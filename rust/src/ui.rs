@@ -32,7 +32,7 @@ fn head(ui: &mut Ui, t: &str) {
     ui.label(Text::new(t).size(12.).strong().color(MINT));
 }
 fn title(ui: &mut Ui) {
-    head(ui, "F C    /    1.1.0       •       K A M A   R A V E");
+    head(ui, "F C    /    1.2.0       •       K A M A   R A V E");
     ui.label(
         Text::new("FRONTLINE COMMAND")
             .size(28.)
@@ -131,10 +131,11 @@ fn deck(ui: &mut Ui, s: &mut State, d: &Data) {
                             [200., 35.],
                             egui::Button::new(
                                 Text::new(format!(
-                                    "{}  {}  /  {}",
+                                    "{} {}  / {}  ×{}",
                                     if selected { "+" } else { " " },
                                     c.name,
-                                    n % 3 + 1
+                                    n % 3 + 1,
+                                    stock(n)
                                 ))
                                 .color(if selected {
                                     INK
@@ -431,9 +432,9 @@ pub fn battle(
 ) {
     use KeyCode::*;
     let g = s.game.as_ref().unwrap();
-    if !g.can_buy(s.side, 0, s.lane) {
+    if !g.lane_open(s.side, 0, s.lane) {
         s.lane = (0..6)
-            .find(|&l| g.can_buy(s.side, 0, l))
+            .find(|&l| g.lane_open(s.side, 0, l))
             .unwrap_or(1 + 3 * s.side);
     }
     let side = s.side;
@@ -693,15 +694,22 @@ pub fn battle(
                 ) {
                     s.shop = !s.shop;
                 }
-                if button(ui, "ШТАБ   90", false, 109.) {
+                let hq = g.remaining[side][48];
+                if ui
+                    .add_enabled(
+                        g.can_buy(side, 48, s.lane) && g.cash[side] >= d.cards[336].cost as f32,
+                        egui::Button::new(format!("ШТАБ  {}  ×{}", d.cards[336].cost, hq)),
+                    )
+                    .clicked()
+                {
                     s.queued.push(Buy(48, s.lane));
                 }
-                ui.label(format!("{} / 24", g.count(side)));
+                ui.label(format!("В строю  {}", g.count(side)));
                 if s.stats {
                     ui.label(format!("{:.0} FPS", s.fps));
                 }
             });
-            if !g.can_buy(side, 0, s.lane) {
+            if !g.lane_open(side, 0, s.lane) {
                 ui.colored_label(
                     MINT,
                     if g.can_buy(side, 48, s.lane) {
@@ -729,21 +737,31 @@ pub fn battle(
                             continue;
                         }
                         let c = &d.cards[g.armies[side] * 48 + id];
-                        let r = ui.add_sized(
-                            [145., 54.],
+                        let left = g.remaining[side][id];
+                        let r = ui.add_enabled(
+                            g.can_buy(side, id, s.lane) && g.cash[side] >= c.cost as f32,
                             egui::Button::new(
-                                Text::new(format!("{}\n{}  {}", c.name, c.cost, c.transport))
-                                    .color(if g.cash[side] >= c.cost as f32 {
+                                Text::new(format!(
+                                    "{}\n{}  ×{}  {}",
+                                    c.name, c.cost, left, c.transport
+                                ))
+                                .color(
+                                    if g.cash[side] >= c.cost as f32 {
                                         PALE
                                     } else {
                                         RED
-                                    }),
-                            ),
+                                    },
+                                ),
+                            )
+                            .min_size(vec2(145., 54.)),
                         );
                         if r.clicked() {
                             s.queued.push(Buy(id, s.lane));
                         }
-                        r.on_hover_ui(|ui| stats(ui, c, id));
+                        r.on_hover_ui(|ui| {
+                            ui.label(format!("Запас на матч   {left} / {}", stock(id)));
+                            stats(ui, c, id)
+                        });
                         count += 1;
                         if count % 3 == 0 {
                             ui.end_row();
@@ -757,7 +775,7 @@ pub fn battle(
                     head(ui, "ВВОД");
                     for (i, n) in ["A", "B", "C", "D", "E", "F"].iter().enumerate() {
                         if ui
-                            .add_enabled_ui(g.can_buy(side, 0, i), |ui| {
+                            .add_enabled_ui(g.lane_open(side, 0, i), |ui| {
                                 button(ui, *n, s.lane == i, 42.)
                             })
                             .inner
@@ -1080,7 +1098,7 @@ pub fn battle(
     if !ctx.is_pointer_over_area() && area.contains(cursor) {
         if wheel != 0. {
             let dist = (e.dist * 0.81_f32.powf(wheel.clamp(-4., 4.)))
-                .clamp(24., d.width.max(d.height * 1.6));
+                .clamp(24., 1.32 * d.width.max(d.height * 1.6));
             if let Some(p) = pointer {
                 if p.x >= 0. && p.x <= d.width && p.y >= 0. && p.y <= d.height {
                     e.x += (p.x - e.x) * (1. - dist / e.dist);

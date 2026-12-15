@@ -21,7 +21,7 @@ pub struct Link {
     rx: Mutex<Receiver<Result<Message, String>>>,
 }
 const PORT: u16 = 38471;
-const PROTOCOL: u32 = 0x07020000;
+const PROTOCOL: u32 = 0x08000000;
 fn packet(t: &mut TcpStream, m: &Message) -> io::Result<()> {
     let b = bincode::options()
         .serialize(m)
@@ -33,13 +33,13 @@ fn read(t: &mut TcpStream) -> io::Result<Message> {
     let mut n = [0; 4];
     t.read_exact(&mut n)?;
     let n = u32::from_le_bytes(n);
-    if n > 65536 {
+    if n > 1_048_576 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut b = vec![0; n as usize];
     t.read_exact(&mut b)?;
     bincode::options()
-        .with_limit(65536)
+        .with_limit(1_048_576)
         .deserialize(&b)
         .map_err(|_| io::ErrorKind::InvalidData.into())
 }
@@ -101,12 +101,16 @@ impl Link {
                     }
                     let m = read(&mut t)?;
                     match &m {
-                        Message::Orders(o) if host && o.len() <= 128 => {}
+                        Message::Orders(o) if host && o.len() <= 4 * max_entities() => {}
                         Message::Frame(g)
                             if !host
                                 && g.cues.len() <= crate::fx::LIMIT
                                 && g.cues.iter().all(crate::fx::Cue::valid)
-                                && g.units.len() <= 48
+                                && g.units.len() <= max_entities()
+                                && g.remaining.iter().all(|row| {
+                                    row.len() == 49
+                                        && row.iter().enumerate().all(|(n, &r)| r <= stock(n))
+                                })
                                 && g.armies.iter().all(|a| *a < 7)
                                 && valid(&g.decks[1])
                                 && g.owner.iter().all(|&x| (-1..=1).contains(&x))

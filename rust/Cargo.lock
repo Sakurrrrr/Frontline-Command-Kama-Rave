@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "kama-rave"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bevy",
  "bevy_egui",

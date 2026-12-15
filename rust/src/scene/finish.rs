@@ -2,7 +2,53 @@
 use super::*;
 use std::collections::BTreeMap;
 
+// Cluster nearby vertices once per vehicle. Keep the original face colours.
+pub fn distant(s: &Shape) -> Shape {
+    let mut cells = std::collections::HashMap::new();
+    let mut out = empty();
+    let mut weights = Vec::new();
+    let remap: Vec<_> = s
+        .points
+        .iter()
+        .map(|&p| {
+            let key = (p / 1.26).round().as_ivec3();
+            let id = *cells.entry(key).or_insert_with(|| {
+                weights.push(0.);
+                out.points.push(Vec3::ZERO);
+                out.points.len() - 1
+            });
+            out.points[id] += p;
+            weights[id] += 1.;
+            id
+        })
+        .collect();
+    for (p, n) in out.points.iter_mut().zip(weights) {
+        *p /= n;
+    }
+    let mut unique = std::collections::HashSet::new();
+    for &[a, b, c, color] in &s.faces {
+        let [a, b, c] = [remap[a], remap[b], remap[c]];
+        if a == b || b == c || a == c {
+            continue;
+        }
+        let mut key = [a, b, c];
+        key.sort_unstable();
+        if unique.insert(key) {
+            out.faces.push([a, b, c, color]);
+        }
+    }
+    out
+}
+
 pub fn seams(s: &Shape, m: usize) -> Shape {
+    // Imported models often duplicate positions across material boundaries.
+    let mut weld = std::collections::HashMap::new();
+    let vertex: Vec<usize> = s
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| *weld.entry((*p * 1000.).round().as_ivec3()).or_insert(i))
+        .collect();
     let mut edges = BTreeMap::new();
     let mut out = empty();
     let cloth = m % 24 / 3 == 1;
@@ -18,7 +64,7 @@ pub fn seams(s: &Shape, m: usize) -> Shape {
             if u.distance_squared(v) < min_len * min_len {
                 continue;
             }
-            let key = (i.min(j), i.max(j));
+            let key = (vertex[i].min(vertex[j]), vertex[i].max(vertex[j]));
             let Some((other, third)) = edges.remove(&key) else {
                 edges.insert(key, (normal, k));
                 continue;

@@ -1,7 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod data;
+mod fleet_pack;
 mod fx;
 mod game;
+mod local_models;
 mod maps;
 mod net;
 mod quarters;
@@ -364,7 +366,29 @@ fn control(
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk("map.png"));
         }
+        if s.frame == 80 {
+            let g = s.game.as_mut().unwrap();
+            g.cash[0] = 100000.;
+            for n in g.decks[0].clone() {
+                for _ in 0..stock(n) {
+                    g.order(&d, 0, Order::Buy(n, 1));
+                }
+            }
+            s.eye = Eye {
+                x: 140.,
+                y: d.points[7].1,
+                dist: 365.,
+                pitch: 1.13,
+                yaw: 0.,
+            };
+        }
+        if s.frame == 90 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk("reserves.png"));
+        }
         if s.frame == 95 {
+            s.start(&d, 3, presets()[0].clone());
             s.queued.push(Order::Ready);
             s.shop = false;
             s.selected.insert(5);
@@ -488,9 +512,13 @@ fn control(
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk("quarter.png"));
         }
+        if s.frame == 362 {
+            s.eye.dist = 62.;
+            s.eye.pitch = 0.56;
+        }
         if s.frame == 364 {
             s.game.as_mut().unwrap().units.retain(|u| u.id != 80000);
-            s.eye.dist = 235.;
+            s.eye.dist = 73.;
         }
         if s.frame == 372 {
             s.eye = Eye {
@@ -551,7 +579,13 @@ fn control(
         }
         if (459..571).contains(&s.frame) {
             let i = ((s.frame - 459) / 7) as usize;
-            let m = scene::fleet::SHEET[i].0;
+            let m = if std::env::args().any(|a| a == "--local-gallery") {
+                [
+                    3, 15, 16, 39, 114, 163, 258, 306, 117, 165, 201, 309, 7, 17, 12, 198,
+                ][i]
+            } else {
+                scene::fleet::SHEET[i].0
+            };
             let g = s.game.as_mut().unwrap();
             g.units.truncate(1);
             g.cues.clear();
@@ -567,7 +601,13 @@ fn control(
             s.eye = Eye {
                 x: 162.,
                 y: 1158.,
-                dist: if m % 24 / 3 == 2 { 17. } else { 13. },
+                dist: if m % 24 / 3 >= 6 {
+                    32.
+                } else if m % 24 / 3 == 1 {
+                    16.
+                } else {
+                    18.
+                },
                 pitch: 0.39,
                 yaw: 0.,
             };
@@ -582,6 +622,11 @@ fn control(
         }
     }
     *trans = s.eye.transform(&d);
+    if s.smoke && (459..571).contains(&s.frame) {
+        if let Some(u) = s.game.as_ref().and_then(|g| g.units.first()) {
+            trans.translation.y += u.lift();
+        }
+    }
 }
 
 #[cfg(test)]

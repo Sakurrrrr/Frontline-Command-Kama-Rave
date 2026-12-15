@@ -1,6 +1,21 @@
 //! Procedural detail meshes, merged into the terrain or cached per model.
 pub mod finish;
 pub mod fleet;
+pub mod kamaz;
+pub mod shadows;
+pub mod yards;
+fn house_dims(kind: usize, dims: [u8; 3]) -> (f32, f32, f32) {
+    if dims[0] > 0 {
+        let z = (dims[1] as f32).min(dims[0] as f32 * 0.94);
+        (dims[0] as f32, (dims[2] as f32 - z * 0.17).max(3.), z)
+    } else {
+        match kind {
+            0 => (9., 3.2, 6.),
+            1 => (13., 4.1, 8.),
+            _ => (26., 6., 13.),
+        }
+    }
+}
 use crate::data::*;
 use bevy::prelude::*;
 
@@ -75,29 +90,133 @@ pub fn park(d: &Data) -> Shape {
             }
             b.block([3.2, 2., 0.], [0.16, 4.2, 0.16], 0x363936);
             b.block([3.2, 4.25, 0.], [0.55, 0.6, 0.55], 0xf4dd9e);
+            for k in [-0.78, 0., 0.78] {
+                b.block([k, 0.89, 0.34], [0.075, 0.86, 0.075], 0x373832);
+            }
+            b.drum(3.2, 0., 0., 0.27, 0.45, 0x515453);
             b.block([3.2, 4.61, 0.], [0.73, 0.14, 0.73], 0x303935);
         }
     }
     b.mesh
 }
+// Locate the actual facade along Z at a normalized (x, y) position.
+// This keeps trim on the walls of recessed and offset imported houses.
+fn facade(mesh: &Shape, x: f32, y: f32, sign: f32) -> Option<f32> {
+    let mut depth = None;
+    for &[a, b, c, _] in &mesh.faces {
+        let a = mesh.points[a];
+        let u = mesh.points[b] - a;
+        let v = mesh.points[c] - a;
+        let normal = u.cross(v);
+        if normal.z.abs() < 0.0001 || normal.z.abs() < 0.97 * normal.length() {
+            continue;
+        }
+        let p = Vec2::new(x - a.x, y - a.y);
+        let s = p.perp_dot(v.truncate()) / normal.z;
+        let t = u.truncate().perp_dot(p) / normal.z;
+        if s >= 0. && t >= 0. && s + t <= 1. {
+            let z = a.z + s * u.z + t * v.z;
+            if z * sign > 0.15 && depth.is_none_or(|old| z * sign > old * sign) {
+                depth = Some(z);
+            }
+        }
+    }
+    depth
+}
 // Batch neighbouring houses into one mesh for frustum culling.
-pub fn village(d: &Data, houses: &[Home], trim: bool) -> Shape {
+pub fn village(d: &Data, houses: &[Home], trim: bool, buildings: &[Option<Shape>; 12]) -> Shape {
     let mut b = Builder {
         origin: Vec3::ZERO,
         mesh: empty(),
     };
     for &(x, y, angle, kind, dims) in houses {
         let seed = (x as usize * 113 + y as usize) % 41;
-        let (w, h, z) = if dims[0] > 0 {
-            let z = (dims[1] as f32).min(dims[0] as f32 * 0.94);
-            (dims[0] as f32, (dims[2] as f32 - z * 0.17).max(3.), z)
-        } else {
-            match kind {
-                0 => (9., 3.2, 6.),
-                1 => (13., 4.1, 8.),
-                _ => (26., 6., 13.),
+        let (w, h, z) = house_dims(kind as usize, dims);
+        if trim && w >= 6. && z >= 4. {
+            let start = b.mesh.points.len();
+            yards::detail(&mut b, seed, d.map, w, z, h);
+            let rot = Quat::from_rotation_y(-angle);
+            let offset = Vec3::new(x, d.height(x, y), y);
+            for p in &mut b.mesh.points[start..] {
+                *p = rot * *p + offset;
             }
-        };
+        }
+        let style = (kind as usize).min(2);
+        if let Some(mesh) = buildings[style + 3 * (seed % 4)]
+            .as_ref()
+            .or(buildings[style].as_ref())
+        {
+            if !trim {
+                let base = b.mesh.points.len();
+                let rot = Quat::from_rotation_y(-angle);
+                let origin = Vec3::new(x, d.height(x, y) - 0.45, y);
+                let size = Vec3::new(w, h + z * 0.245 + 0.45, z);
+                b.mesh
+                    .points
+                    .extend(mesh.points.iter().map(|&p| origin + rot * (p * size)));
+                b.mesh.faces.extend(
+                    mesh.faces
+                        .iter()
+                        .map(|&[a, b, c, col]| [a + base, b + base, c + base, col]),
+                );
+            } else {
+                let rot = Quat::from_rotation_y(-angle);
+                let origin = Vec3::new(x, d.height(x, y), y);
+                let first = b.mesh.points.len();
+                let tone = if seed % 2 == 0 { 0x75634c } else { 0x65685b };
+                let full = h + z * 0.245 + 0.45;
+                for sign in [-1., 1.] {
+                    for side in [-0.245, 0., 0.245] {
+                        let door = side == 0. && sign > 0.;
+                        let cy = if door { 0.254 } else { 0.345 };
+                        let Some(depth) = facade(mesh, side, cy, sign) else {
+                            continue;
+                        };
+                        let glass = if door {
+                            tone
+                        } else if seed % 4 == 0 {
+                            0x72828a
+                        } else {
+                            0x344653
+                        };
+                        let width = (w * 0.146).min(2.4);
+                        let height = if door {
+                            full * 0.37
+                        } else {
+                            (full * 0.195).min(1.7)
+                        };
+                        let y = cy * full - 0.45;
+                        b.block(
+                            [w * side, y, z * depth],
+                            [width + 0.18, height + 0.16, 0.12],
+                            0xc7bfa6,
+                        );
+                        b.block(
+                            [w * side, y, z * depth + sign * 0.075],
+                            [width, height, 0.055],
+                            glass,
+                        );
+                    }
+                }
+                b.block([0., 0.65, -z * 0.68], [w * 1.35, 1.35, 0.16], tone);
+                for sign in [-1., 1.] {
+                    b.block(
+                        [sign * w * 0.675, 0.64, -z * 0.2],
+                        [0.14, 1.3, z * 0.98],
+                        tone,
+                    );
+                    b.block(
+                        [sign * w * 0.675, 0.8, z * 0.29],
+                        [0.25, 1.6, 0.25],
+                        0x999385,
+                    );
+                }
+                for p in &mut b.mesh.points[first..] {
+                    *p = origin + rot * *p;
+                }
+            }
+            continue;
+        }
         let start = b.mesh.points.len();
         let wall = [0xbca88d, 0xc0b895, 0x96674e, 0x91968a][seed % 4];
         let roof = [0x903f32, 0x405e56, 0x556a79, 0x777470, 0x794b3a][seed % 5];
@@ -165,7 +284,18 @@ pub fn village(d: &Data, houses: &[Home], trim: bool) -> Shape {
     }
     b.mesh
 }
-pub fn sites(d: &Data) -> Shape {
+fn insert_model(b: &mut Builder, s: &Shape, pos: Vec3, size: Vec3) {
+    let base = b.mesh.points.len();
+    b.mesh
+        .points
+        .extend(s.points.iter().map(|&v| b.origin + pos + v * size));
+    b.mesh.faces.extend(
+        s.faces
+            .iter()
+            .map(|&[a, c, d, rgb]| [a + base, c + base, d + base, rgb]),
+    );
+}
+pub fn sites(d: &Data, sites: &[Option<Shape>; 8]) -> Shape {
     let mut b = Builder {
         origin: Vec3::ZERO,
         mesh: empty(),
@@ -175,6 +305,76 @@ pub fn sites(d: &Data) -> Shape {
         let (x, z) = site(x, z);
         b.origin = Vec3::new(x, d.height(x, z), z);
         b.block([0., -1.6, 0.], [102., 3.4, 68.], 0x77756b);
+        // Perimeter lights, bollards, pallet stacks and marked loading bays.
+        for sign in [-1., 1.] {
+            for z in [-29., 27.] {
+                b.block([47. * sign, 5.3, z], [0.31, 10.6, 0.31], steel);
+                b.block([45.8 * sign, 10.6, z], [2.72, 0.17, 0.23], steel);
+                b.block([44.7 * sign, 10.43, z], [1.35, 0.26, 0.82], 0xefe1c0);
+            }
+            for j in 0..8 {
+                let z = -26. + j as f32 * 6.;
+                b.block([49. * sign, 0.98, z], [0.54, 1.52, 0.54], 0xd3983d);
+                b.block([49. * sign, 1.29, z], [0.58, 0.4, 0.58], 0x353639);
+            }
+        }
+        for j in 0..5 {
+            let x = -46. + j as f32 * 20.;
+            b.block([x, 0.23, 23.], [0.23, 0.055, 19.], 0xe9dcba);
+            for k in 0..=j % 3 {
+                b.block(
+                    [x + 2.2, 0.98 + 1.6 * k as f32, 27.],
+                    [3.3, 1.5, 4.4],
+                    0xa38862,
+                );
+                b.block(
+                    [x + 2.2, 1.76 + 1.6 * k as f32, 27.],
+                    [3.4, 0.12, 4.5],
+                    0x564738,
+                );
+            }
+        }
+        if let (Some(hall), Some(cargo), Some(tower)) =
+            (&sites[[0, 1, 6, 7][i % 4]], &sites[2], &sites[3 + i % 3])
+        {
+            insert_model(
+                &mut b,
+                hall,
+                Vec3::new(-14., 0.1, -9.),
+                Vec3::new(54., 14., 31.),
+            );
+            insert_model(
+                &mut b,
+                tower,
+                Vec3::new(30., 0.1, -5.),
+                Vec3::new(24., [10., 31., 20.][i % 3], 24.),
+            );
+            for j in 0..4 {
+                let x = -37. + j as f32 * 20.;
+                for k in 0..10 {
+                    b.block(
+                        [x - 7.5 + k as f32 * 1.65, 2.1, 24.51],
+                        [0.22, 3.8, 0.11],
+                        steel,
+                    );
+                }
+                insert_model(
+                    &mut b,
+                    cargo,
+                    Vec3::new(-37. + j as f32 * 20., 0.1, 22.),
+                    Vec3::new(17., 4., 5.),
+                );
+            }
+            for j in 0..5 {
+                let x = -34. + j as f32 * 10.;
+                b.block([x, 3.6, 6.45], [8., 7., 0.62], steel);
+                b.block([x, 7.36, 7.25], [9., 0.31, 2.3], 0x99977e);
+                for k in 1..6 {
+                    b.block([x, k as f32 + 0.43, 6.83], [7.8, 0.11, 0.18], 0x89887a);
+                }
+            }
+            continue;
+        }
         // Loading bays with paneled doors, clerestory glazing and a deep canopy.
         b.block(
             [-14., 6., -9.],

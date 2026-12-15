@@ -45,12 +45,12 @@ impl Builder {
             *a = v + q * (*a - v);
         }
     }
-    fn slat(&mut self, p: [f32; 3], s: [f32; 3], angle: f32, c: usize) {
+    pub(super) fn slat(&mut self, p: [f32; 3], s: [f32; 3], angle: f32, c: usize) {
         let i = self.mesh.points.len();
         self.block(p, s, c);
         self.turn(i, p, Quat::from_rotation_z(angle));
     }
-    fn round(&mut self, p: [f32; 3], r: f32, w: f32, axle: bool, c: usize) {
+    pub(super) fn round(&mut self, p: [f32; 3], r: f32, w: f32, axle: bool, c: usize) {
         let i = self.mesh.points.len();
         let [x, y, z] = p;
         self.drum(x, y - w * 0.5, z, r, w, c);
@@ -65,7 +65,7 @@ impl Builder {
         );
     }
     // Loft octagonal cross sections with a separate bevel at each station.
-    fn shell(&mut self, rings: &[[f32; 5]], c: usize) {
+    pub(super) fn shell(&mut self, rings: &[[f32; 5]], c: usize) {
         let s = &mut self.mesh;
         for (k, &[y, x, l, w, d]) in rings.iter().enumerate() {
             let base = s.points.len();
@@ -664,6 +664,9 @@ pub fn custom(id: usize) -> Option<Shape> {
         return None;
     }
     let m = id % 1000 - 9;
+    if super::kamaz::applies(m) {
+        return Some(super::kamaz::build(m));
+    }
     let k = m % 24 / 3;
     if matches!(k, 1 | 3 | 6 | 7) {
         return None;

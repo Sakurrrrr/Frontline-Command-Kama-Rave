@@ -89,6 +89,7 @@ pub struct Game {
     pub elimination: bool,
     pub winner: Option<usize>,
     pub cues: Vec<crate::fx::Cue>,
+    pub remaining: [Vec<u8>; 2],
     seq: u32,
     think: f32,
     turn: usize,
@@ -124,6 +125,22 @@ pub fn inside(d: &Data, i: usize, x: f32, y: f32) -> bool {
         (c - a) * (y - b) >= (d - b) * (x - a)
     })
 }
+// Stock is indexed by the deck card, including a separate command card.
+pub fn stock(n: usize) -> u8 {
+    if n == 48 {
+        return 8;
+    }
+    if n > 48 {
+        return 0;
+    }
+    let base = [12, 16, 10, 8, 10, 16, 8, 6][n % 24 / 3];
+    base - (n % 3 + n / 24) as u8
+}
+pub fn max_entities() -> usize {
+    2 * (0..=48)
+        .map(|n| stock(n) as usize * (1 + usize::from(n % 24 / 3 == 1)))
+        .sum::<usize>()
+}
 impl Game {
     pub fn new(
         d: &Data,
@@ -148,6 +165,7 @@ impl Game {
             elimination,
             winner: None,
             cues: Vec::new(),
+            remaining: std::array::from_fn(|_| (0..=48).map(stock).collect()),
             seq: 0,
             think: 0.,
             turn: 0,
@@ -173,6 +191,9 @@ impl Game {
             .sum::<f32>()
     }
     pub fn can_buy(&self, s: usize, n: usize, l: usize) -> bool {
+        s < 2 && self.remaining[s].get(n).is_some_and(|&r| r > 0) && self.lane_open(s, n, l)
+    }
+    pub fn lane_open(&self, s: usize, n: usize, l: usize) -> bool {
         if l >= 6 {
             return false;
         }
@@ -186,6 +207,10 @@ impl Game {
                 && l / 3 == s)
     }
     fn spawn(&mut self, d: &Data, s: usize, n: usize, l: usize) {
+        if self.remaining[s][n] == 0 {
+            return;
+        }
+        self.remaining[s][n] -= 1;
         let field = !self.deploy() && self.owner[6 + l] == s as i8;
         let base = if field {
             d.points[6 + l].0 - 81.
@@ -197,9 +222,25 @@ impl Game {
         let lane = d.points[6 + if field { l } else { s * 3 + l % 3 }].1;
         let mut x = base;
         let mut y = lane;
-        for i in 0..28 {
-            x = base + (if !field && s == 1 { 3 - i % 4 } else { i % 4 }) as f32 * 54.;
-            y = lane + [0., -50., 50., -100., 100., 150., -150.][i / 4];
+        // Fill loose rows first, then use a denser grid for large reserves.
+        let mut fallback = None;
+        let mut found = false;
+        for i in 0..28 + 9 * 17 {
+            let spacing = if i < 28 { 40. } else { 17. };
+            if i < 28 {
+                x = base + (if !field && s == 1 { 3 - i % 4 } else { i % 4 }) as f32 * 54.;
+                y = lane + [0., -50., 50., -100., 100., 150., -150.][i / 4];
+            } else {
+                let j = i - 28;
+                x = base + (j % 9) as f32 * 20.;
+                y = lane + ((j / 9) as f32 - 8.) * 19.;
+            }
+            let occupied = self.units.iter().any(|u| {
+                u.passenger == 0 && (u.x - x).abs() < spacing && (u.y - y).abs() < spacing
+            });
+            if occupied && fallback.is_some() {
+                continue;
+            }
             if (field && d.map == 0 && built_up(x, y))
                 || (d.map != 0
                     && (d.surface[d.index(x, y)] == 6
@@ -209,13 +250,15 @@ impl Game {
             {
                 continue;
             }
-            if !self
-                .units
-                .iter()
-                .any(|u| u.passenger == 0 && u.dist(x, y) < 40.)
-            {
-                break;
+            if occupied {
+                fallback = Some((x, y));
+                continue;
             }
+            found = true;
+            break;
+        }
+        if !found {
+            (x, y) = fallback.unwrap_or((base + 81., lane));
         }
         let model = self.armies[s] * 48 + if n == 48 { 16 } else { n };
         self.seq += 1;
@@ -265,25 +308,27 @@ impl Game {
         }
         let wooded = v.k() < 6 && d.forest(v.x, v.y);
         self.units.iter().any(|u| {
-            u.side == s
-                && u.hp > 0.
-                && u.passenger == 0
-                && u.dist(v.x, v.y)
-                    <= if wooded {
-                        if u.k() == 0 {
-                            100.
-                        } else {
-                            54.
-                        }
+            u.side == s && u.hp > 0. && u.passenger == 0 && {
+                let radius = if wooded {
+                    if u.k() == 0 {
+                        100.
                     } else {
-                        u.card(d).vision
+                        54.
                     }
+                } else {
+                    u.card(d).vision
+                };
+                let dx = u.x - v.x;
+                let dy = u.y - v.y;
+                dx * dx + dy * dy <= radius * radius
+            }
         })
     }
     pub fn view(&self, d: &Data, s: usize) -> Self {
         let mut g = self.clone();
         g.units.retain(|v| self.visible(d, s, v));
         g.decks[1 - s].clear();
+        g.remaining[1 - s].fill(0);
         g.cues.retain_mut(|cue| cue.for_player(s));
         for u in &mut g.units {
             if u.side != s {
@@ -314,9 +359,7 @@ impl Game {
                 } else {
                     self.armies[s] * 48 + n
                 }];
-                if self.cash[s] >= c.cost as f32
-                    && self.count(s) + 1 + usize::from(n % 24 / 3 == 1) <= 24
-                {
+                if self.cash[s] >= c.cost as f32 {
                     self.cash[s] -= c.cost as f32;
                     self.spawn(d, s, n, l);
                 }
@@ -411,15 +454,23 @@ impl Game {
     }
     fn ai(&mut self, d: &Data) {
         self.turn += 1;
-        let n = if self.units.iter().any(|u| u.side == 1 && u.cmd) {
-            self.decks[1][self.turn % self.decks[1].len()]
+        let deck = &self.decks[1];
+        let n = if self.remaining[1][48] > 0 && !self.units.iter().any(|u| u.side == 1 && u.cmd) {
+            Some(48)
         } else {
-            48
+            (0..deck.len())
+                .map(|i| deck[(self.turn + i) % deck.len()])
+                .find(|&n| {
+                    self.remaining[1][n] > 0
+                        && self.cash[1] >= d.cards[self.armies[1] * 48 + n].cost as f32
+                })
         };
         let entry = (0..6)
             .map(|i| (self.turn + i) % 6)
             .find(|&l| self.owner[6 + l] == 1);
-        self.order(d, 1, Buy(n, entry.unwrap_or(4)));
+        if let Some(n) = n {
+            self.order(d, 1, Buy(n, entry.unwrap_or(4)));
+        }
         for i in 0..self.units.len() {
             let u = &self.units[i];
             if u.side != 1 || u.passenger != 0 {
@@ -599,6 +650,8 @@ impl Game {
                     .filter(|(k, t)| {
                         t.hp > 0.
                             && t.passenger == 0
+                            && (u.x - t.x).abs() <= w.range
+                            && (u.y - t.y).abs() <= w.range
                             && u.dist(t.x, t.y) <= w.range
                             && (if repair {
                                 t.side == u.side && t.id != u.id && t.hp < t.card(d).hp
@@ -664,6 +717,9 @@ impl Game {
             }
             for v in before {
                 if v.passenger != 0 || v.house.is_some() || v.lift() != u.lift() {
+                    continue;
+                }
+                if (u.x - v.x).abs() >= 16. || (u.y - v.y).abs() >= 16. {
                     continue;
                 }
                 let r = u.dist(v.x, v.y);
