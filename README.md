@@ -1,5 +1,11 @@
 # Frontline Command: Kama Rave
 
+## Версия 2.0 на UE5
+
+Проект переехал на Unreal Engine 5. [Скачать тестовую сборку 2.0 для Windows](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/releases/tag/v2.0).
+
+## Версии на Rust и Bevy
+
 Тактическая 3D-стратегия для Windows x64 на Rust и Bevy. В игре есть одиночный бой против ИИ, сетевые матчи 1 на 1 и редактор колод для семи армий.
 
 [Запуск, управление и сборка](rust/README.md) · [Источники](docs/References.txt)
