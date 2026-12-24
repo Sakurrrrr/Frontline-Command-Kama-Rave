@@ -82,9 +82,35 @@
 
 **Размер архива:** 874 875 408 байт (около 875 МБ). Проверены все 42 файла. SHA-256: `8bab5d7d0be39d04efc90eb43cb01035d270bd80063b735a8e6a6f0fcfdb8bd5`.
 
-**Статус:** предварительная Windows-сборка. Архив содержит готовую игру на UE5, а не полный редактируемый проект. Исходники исторической версии Rust/Bevy сохранены в ветке main.
+**Статус:** предварительная Windows-сборка. Архив в Releases содержит готовую игру, а ветка `main` содержит отдельно подготовленный редактируемый проект UE5 с игровыми картами. Исходники исторической версии Rust/Bevy сохранены в [архивной ветке `legacy-rust-main-2026-12-24`](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/tree/legacy-rust-main-2026-12-24).
+
+## Редактируемый проект UE5
+
+Ветка `main` содержит проект **FrontlineCommandUE**. Чтобы изучать код и игровой контент или открывать карты в редакторе, используйте файлы репозитория, а не Windows ZIP из Releases.
+
+| Путь | Назначение |
+|---|---|
+| `FrontlineCommandUE.uproject` | Файл проекта Unreal Engine 5.9 |
+| `Source/` | Исходный C++-код игровых модулей |
+| `Config/` | Настройки проекта |
+| `Content/` | Подготовленные игровые ресурсы UE5, в том числе карты Шильны и Атни |
+
+В проект включены подготовленные ресурсы Unreal Engine, а не исходные сцены Blender, сырые GLB или промежуточные файлы авторского импорта. Кэш движка, локальные рабочие журналы и готовые исполняемые файлы в исходное дерево не входят. Windows-сборка скачивается отдельно из Releases.
+
+### Открытие в Unreal Editor
+
+Для работы с проектом понадобятся Unreal Engine **5.9**, Visual Studio **2022** с компонентами C++ (проверенный ранее набор: MSVC 14.44 и Windows SDK 10.0.26100.0) и Windows x64. Сам движок в этот репозиторий не входит.
+
+1. Клонируйте репозиторий или получите всё дерево проекта, включая ресурсы. Если часть ресурсов размещена через Git LFS, установите Git LFS и выполните `git lfs pull` после клонирования.
+2. Установите Unreal Engine 5.9 и проверьте наличие компонентов C++ для Visual Studio 2022.
+3. Откройте `FrontlineCommandUE.uproject` в Unreal Editor. Если редактор предложит пересобрать C++-модули, согласитесь; при необходимости сначала сгенерируйте файлы проекта Visual Studio.
+4. Игровые карты находятся в `Content/Frontline/Maps/FullPort/` (в Content Browser — `/Game/Frontline/Maps/FullPort/`): `ShilnaMatchPlus`, `AtnyaMatch`. Главный экран — `FrontlineMainMenu`.
+
+**Ограничение проверки:** готовый Windows-релиз 2.2 собран и проверен ранее. Независимая сборка подготовленного публичного дерева из чистого клона ещё не проводилась. Системные требования к редактору выше требований готовой игры.
 
 ### Источники и атрибуция
+
+Подробный перечень подтверждённых источников и условий: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Атрибуция исходных материалов Атни остаётся неполной; сведения о Шильне не распространяются на неё автоматически.
 
 Подтверждённые исходные данные «Шильны» на UE5:
 
@@ -93,7 +119,7 @@
 - Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA. All rights reserved. [Copernicus DEM](https://registry.opendata.aws/copernicus-dem/).
 - Unreal® Engine © Epic Games, Inc.
 
-Эти сведения относятся к подтверждённым источникам Шильны, а не являются полной ведомостью лицензий всех ресурсов UE5 или Атни. [Источники исторической версии Rust](docs/References.txt) · [Геоданные Rust-карт](rust/maps/NOTICE.md).
+Эти сведения относятся к подтверждённым источникам Шильны, а не являются полной ведомостью лицензий всех ресурсов UE5 или Атни. Публикация проекта не изменяет условия использования сторонних материалов. [Источники исторической версии Rust](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/References.txt) · [Геоданные Rust-карт](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/rust/maps/NOTICE.md).
 
 ## История обновлений
 
@@ -132,13 +158,15 @@
 
 ## Версии на Rust и Bevy
 
+Это историческая реализация игры. Её исходники и документация сохранены в [ветке `legacy-rust-main-2026-12-24`](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/tree/legacy-rust-main-2026-12-24); активная ветка `main` относится к UE5.
+
 Тактическая 3D-стратегия для Windows x64 на Rust и Bevy. В игре есть одиночный бой против ИИ, сетевые матчи 1 на 1 и редактор колод для семи армий.
 
-[Запуск, управление и сборка](rust/README.md) · [Источники](docs/References.txt)
+[Запуск, управление и сборка](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/rust/README.md) · [Источники](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/References.txt)
 
-![Шильна](docs/screenshots/shilna.png)
+![Шильна](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/shilna.png?raw=true)
 
-[Дома у реки](docs/screenshots/shilna-village.png) · [Парк](docs/screenshots/park.png)
+[Дома у реки](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/shilna-village.png?raw=true) · [Парк](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/park.png?raw=true)
 
 ## Версия 1.2
 
@@ -158,17 +186,19 @@
 
 В арсенале и в бою обновлены модели семи армий. Для 16 машин из подборки использованы существующие карточки с прежней стоимостью и игровыми параметрами. Внешность техники стилизована, часть моделей использует общую геометрию. Пехота, поддержка и авиация получили дополнительные детали поверх исходных моделей.
 
-[16 игровых моделей в одном ракурсе](docs/screenshots/fleet.png)
+[16 игровых моделей в одном ракурсе](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/fleet.png?raw=true)
 
 ## Карты версии 0.6.0
 
-[Шильна](docs/screenshots/shilna.png) занимает 8 740 × 5 400 игровых единиц, [Атня](docs/screenshots/atnya.png) — 9600 × 4800. Дороги, реки, поля и постройки основаны на открытых геоданных. [Источники и условия использования карт](rust/maps/NOTICE.md).
+[Шильна](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/shilna.png?raw=true) занимает 8 740 × 5 400 игровых единиц, [Атня](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/atnya.png?raw=true) — 9600 × 4800. Дороги, реки, поля и постройки основаны на открытых геоданных. [Источники и условия использования карт](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/rust/maps/NOTICE.md).
 
-На каждой карте есть шесть нейтральных точек ввода. После начала боя отправьте КШМ на одну из них на 6 секунд, затем выберите её букву на панели резерва. Пехота ходит отрядами по 10–15 человек и может занимать [склады](docs/screenshots/site.png). Техника плавно меняет направление, авиация кренится, бойцы двигаются в разном ритме.
+На каждой карте есть шесть нейтральных точек ввода. После начала боя отправьте КШМ на одну из них на 6 секунд, затем выберите её букву на панели резерва. Пехота ходит отрядами по 10–15 человек и может занимать [склады](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/site.png?raw=true). Техника плавно меняет направление, авиация кренится, бойцы двигаются в разном ритме.
 
-В бою видны [вспышки и трассеры](docs/screenshots/tracer.png), искры, пыль от движения и [дым над обгоревшей техникой](docs/screenshots/smoke.png). Клавиша F8 меняет детализацию, F9 показывает частоту кадров. Для сетевого матча обоим игрокам нужна версия 1.1.0 и одинаковая карта.
+В бою видны [вспышки и трассеры](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/tracer.png?raw=true), искры, пыль от движения и [дым над обгоревшей техникой](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/blob/legacy-rust-main-2026-12-24/docs/screenshots/smoke.png?raw=true). Клавиша F8 меняет детализацию, F9 показывает частоту кадров. Для сетевого матча обоим игрокам нужна версия 1.1.0 и одинаковая карта.
 
-## Сборка из корня проекта
+## Сборка исторической Rust-версии
+
+Следующие действия относятся только к [архивной ветке Rust/Bevy](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/tree/legacy-rust-main-2026-12-24), а не к текущему проекту UE5. После переключения на архивную ветку выполните из её корня:
 
 ```powershell
 cargo build --release --locked --manifest-path rust/Cargo.toml
