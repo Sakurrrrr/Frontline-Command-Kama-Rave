@@ -2,7 +2,10 @@
 #include "FCBoardCatalogLoader.h"
 #include "CoreGlobals.h"
 #include "FCOverviewMap.h"
+#include "FCMatchHudPresentation.h"
 #include "FCAuthoredMap.h"
+#include "FCBoardEnvironmentWorld.h"
+#include "FCBoardRoadLoader.h"
 #include "FCAtnyaLabels.h"
 #include "FCShilnaObjectiveAreas.h"
 #include "FCSoloSelectionFocus.h"
@@ -76,14 +79,8 @@ constexpr double ShilnaBoardTilt=79.;
 
 double ShilnaBoardFit(double Aspect,double Tilt,double FieldOfView)
 {
-    const auto D=FCAuthoredMap::Desc();const FCOverviewMap::Extents Board{D.X,D.Y};
-    const double Tan=FMath::Tan(FMath::DegreesToRadians(FieldOfView*.5));
-    const double Angle=FMath::DegreesToRadians(Tilt);
-    constexpr double ReferenceAspect=16./9.;
-    const double Horizontal=Board.X/(Tan*FMath::Min(1.,Aspect/ReferenceAspect));
-    const double Vertical=Board.Y*FMath::Sin(Angle)*FMath::Max(Aspect,ReferenceAspect)/Tan;
-    // The near corners have less depth when the camera is tilted.
-    return (FMath::Max(Horizontal,Vertical)+Board.Y*FMath::Cos(Angle))*1.12;
+    const auto& D=FCAuthoredMap::Desc();
+    return FCView::AuthoredBoardFit(D.X,D.Y,Aspect,Tilt,FieldOfView);
 }
 
 bool IsShilnaMatchWorld(const UWorld* W)
@@ -188,9 +185,11 @@ void AFCOverviewPawn::CalcCamera(float DeltaTime,FMinimalViewInfo& OutResult)
     const auto* GM=W?W->GetAuthGameMode<AFCOverviewGameMode>():nullptr;
     if(!GM||!GM->UsesShilnaSourceCover()||!FCShilnaExposureView::IsEdgeCandidate(OutResult))return;
     const auto Eye=OutResult.Location;
+    const auto* Env=FCBoardEnvironment::ForWorld(W);
+    const auto& Board=Env?*Env:FCBoardEnvironment::Shilna;
     double GroundZ=0.;
-    if(!GM->SampleShilnaTerrain(FMath::Clamp(Eye.X,-11794.,11794.),
-             FMath::Clamp(Eye.Y,-FCAuthoredMap::Desc().Y+6.,FCAuthoredMap::Desc().Y-6.),GroundZ))return;
+    if(!GM->SampleShilnaTerrain(FMath::Clamp(Eye.X,-Board.X+6.,Board.X-6.),
+             FMath::Clamp(Eye.Y,-Board.Y+6.,Board.Y-6.),GroundZ))return;
     double Aspect=OutResult.AspectRatio;
     if(!OutResult.bConstrainAspectRatio)
         if(const auto* PC=Cast<APlayerController>(GetController()))
@@ -247,14 +246,15 @@ FString AFCOverviewPawn::GetInspection() const {
     return FString::Printf(TEXT("%s   |   %.2f x %.2f x %.2f m   |   %d mat."),*label,dims.X,dims.Y,dims.Z,mesh->GetStaticMaterials().Num());
 }
 void AFCOverviewPawn::Tick(float dt){
-    FCAuthoredMap::Scoped MapScope(GetWorld()&&GetWorld()->GetMapName().EndsWith(TEXT("AtnyaMatch"))?FCAuthoredMap::Id::Atnya:FCAuthoredMap::Id::Shilna);
+    const auto* Env=FCBoardEnvironment::ForWorld(GetWorld());
+    FCAuthoredMap::Scoped MapScope(Env?Env->Board:FCAuthoredMap::Id::Shilna);
     Super::Tick(dt);
     auto* PC=Cast<APlayerController>(GetController()); if(!PC || !PC->IsLocalController()) return;
     if(!bArmed){FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false); Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock); PC->SetInputMode(Mode);PC->bShowMouseCursor=true;bArmed=true;}
     auto down=[PC](FKey k){return PC->IsInputKeyDown(k)?1.:0.;};
     auto pressed=[PC](FKey k){return PC->WasInputKeyJustPressed(k)?1.:0.;};
     auto* GM=GetWorld()->GetAuthGameMode<AFCOverviewGameMode>();
-    const bool bShilnaCompact=GM&&GM->IsShilnaCompact();
+    const bool bShilnaCompact=Env||(GM&&GM->IsShilnaCompact());
     const auto D=FCAuthoredMap::Desc();
     const auto Board=bShilnaCompact?FCOverviewMap::Extents{D.X,D.Y}:FCOverviewMap::Standard;
     int32 CompactW=0,CompactH=0;
@@ -270,7 +270,11 @@ void AFCOverviewPawn::Tick(float dt){
         View.target=View.distance=CompactFit;
         ApplyPose();
     };
-    const bool bWideViewShortcut=pressed(EKeys::O)!=0.;
+    FCReserveCamera::Frame ShopInput;
+    auto* ShopController=Cast<AFCLocalNavigationController>(PC);
+    const bool InShop=ShopController&&ShopController->ReadSoloShopCamera(ShopInput);
+    if(InShop)ShilnaSceneryFocus.Reset();
+    const bool bWideViewShortcut=!InShop&&pressed(EKeys::O)!=0.;
     if(ShilnaSceneryFocus.IsSet()&&(bWideViewShortcut||pressed(EKeys::Home)||pressed(EKeys::Tab)))
         ShilnaSceneryFocus.Reset();
     else if(bWideViewShortcut&&GetNetMode()==NM_Standalone&&IsShilnaMatchWorld(GetWorld()))
@@ -300,31 +304,33 @@ void AFCOverviewPawn::Tick(float dt){
         Arm->TargetArmLength=static_cast<float>(SceneryDistance);
         return;
     }
-    float mx=0,my=0; const bool orbit=PC->IsInputKeyDown(EKeys::MiddleMouseButton);
-    if(orbit && bMouseOrbit){PC->GetInputMouseDelta(mx,my);} bMouseOrbit=orbit;
+    float mx=0,my=0; const bool orbit=InShop?ShopInput.Orbit:PC->IsInputKeyDown(EKeys::MiddleMouseButton);
+    if(InShop){mx=float(ShopInput.DX);my=float(ShopInput.DY);}
+    else if(orbit&&bMouseOrbit){PC->GetInputMouseDelta(mx,my);}
+    bMouseOrbit=orbit;
     double f=(down(EKeys::W)||down(EKeys::Up))-(down(EKeys::S)||down(EKeys::Down));
     const bool Ctrl=down(EKeys::LeftControl)||down(EKeys::RightControl);
     double r=(down(EKeys::D)||down(EKeys::Right))-((!Ctrl&&down(EKeys::A))||down(EKeys::Left));
     // Rust aliases apply only to HQ-selected solo matches. Preview keeps R for reset.
     const bool bRustPitch=GM&&GetNetMode()==NM_Standalone&&GM->UsesSelectedParity();
-    const double MinBoardZoom=GM&&GM->IsShilnaScaled()?ShilnaScaledMinZoom:320.;
+    const double MinBoardZoom=(Env||(GM&&GM->IsShilnaScaled()))?FCView::AuthoredMinZoom:320.;
     const double DefaultMaxZoom=bRustPitch?FCView::SoloMaxZoom:FCView::LegacyMaxZoom;
     const double MaxBoardZoom=bShilnaCompact?FMath::Max(DefaultMaxZoom,CompactFit*1.12):DefaultMaxZoom;
     const double PitchUp=down(EKeys::PageUp)||(bRustPitch&&down(EKeys::R));
     const double PitchDown=down(EKeys::PageDown)||(bRustPitch&&down(EKeys::F));
     const bool bFastPan=bRustPitch&&(down(EKeys::LeftShift)||down(EKeys::RightShift));
-    const double Wheel=pressed(EKeys::MouseScrollUp)-pressed(EKeys::MouseScrollDown);
+    const double Wheel=InShop?ShopInput.Wheel:pressed(EKeys::MouseScrollUp)-pressed(EKeys::MouseScrollDown);
     if(bRustPitch&&Wheel!=0.&&!orbit&&!bMinimapDragging)
     {
         const auto* Navigation=Cast<AFCLocalNavigationController>(PC);
         int32 ScreenW=0,ScreenH=0; PC->GetViewportSize(ScreenW,ScreenH);
         float CursorX=0,CursorY=0;
         const auto Mini=FCOverviewMap::Layout(ScreenW,ScreenH, Board);
-        if((!Navigation||Navigation->AllowsSoloBoardCamera())&&PC->GetMousePosition(CursorX,CursorY)
+        if((InShop||!Navigation||Navigation->AllowsSoloBoardCamera())&&PC->GetMousePosition(CursorX,CursorY)
             && CursorX>=0&&CursorY>=0&&CursorX<ScreenW&&CursorY<ScreenH
             && !FCOverviewMap::Contains(Mini,CursorX,CursorY)
             && FCOverviewMap::PickCamera(Mini,CursorX,CursorY)==FCOverviewMap::CameraPick::None
-            && !FCOverviewMap::Contains(FCOverviewMap::ReserveHud(ScreenW,!GetInspection().IsEmpty()),CursorX,CursorY))
+            && CursorY>=40 && CursorY<ScreenH-53)
         {
             FVector Origin,Ray;
             FCOverviewMap::Point Ground;
@@ -337,18 +343,20 @@ void AFCOverviewPawn::Tick(float dt){
             View.SoloWheel(Wheel,Anchor,Ground.x,Ground.y,Board.X,Board.Y,MaxBoardZoom,MinBoardZoom);
         }
     }
-    const double KeyboardZoom=pressed(EKeys::Equals)-pressed(EKeys::Hyphen);
-    View.Step(dt,f,r,down(EKeys::E)-down(EKeys::Q),PitchUp-PitchDown,
-        KeyboardZoom+(bRustPitch?0.:Wheel),mx,my,FCView::RustPanMultiplier(bFastPan),MaxBoardZoom,MinBoardZoom);
+    const double KeyboardZoom=InShop?ShopInput.Zoom:pressed(EKeys::Equals)-pressed(EKeys::Hyphen);
+    View.Step(dt,InShop?ShopInput.Forward():f,InShop?ShopInput.Side():r,
+        InShop?ShopInput.Yaw():down(EKeys::E)-down(EKeys::Q),InShop?ShopInput.Pitch():PitchUp-PitchDown,
+        KeyboardZoom+(bRustPitch?0.:Wheel),mx,my,FCView::RustPanMultiplier(InShop?ShopInput.Fast():bFastPan),MaxBoardZoom,MinBoardZoom);
     if(bShilnaCompact)
     {
         View.x=FMath::Clamp(View.x,-Board.X,Board.X);
         View.y=FMath::Clamp(View.y,-Board.Y,Board.Y);
     }
-    if(pressed(EKeys::Home)&&!bRustPitch)ResetOverview();
-    else if(bShilnaCompact&&!bRustPitch&&pressed(EKeys::Tab))ShowCompactBoard();
+    if(InShop)bMinimapDragging=false;
+    if(!InShop&&pressed(EKeys::Home)&&!bRustPitch)ResetOverview();
+    else if(!InShop&&bShilnaCompact&&!bRustPitch&&pressed(EKeys::Tab))ShowCompactBoard();
     else ApplyPose();
-    if(pressed(bRustPitch?EKeys::K:EKeys::H))bShowHelp=!bShowHelp;
+    if(!InShop&&pressed(bRustPitch?EKeys::K:EKeys::H))bShowHelp=!bShowHelp;
     UFCFullPortRosterComponent* Roster=GM?GM->GetFullPortRoster():nullptr;
     const bool bRoster=Roster&&Roster->IsScenarioActive();
     if(bRustPitch&&bRoster){
@@ -363,7 +371,7 @@ void AFCOverviewPawn::Tick(float dt){
                     Unit->ApplyDecorativeDetailFromView(FVector::Dist(Eye,Unit->GetActorLocation()),Reduced);
         }
     }
-    if(bRoster)
+    if(!InShop&&bRoster)
     {
         int32 MapW=0, MapH=0; PC->GetViewportSize(MapW,MapH);
         const auto MapRect=FCOverviewMap::Layout(MapW,MapH, Board);
@@ -433,10 +441,10 @@ void AFCOverviewPawn::Tick(float dt){
         }
         if(pressed(EKeys::SpaceBar)&&!PC->IsA<AFCLocalNavigationController>())GM->ToggleFullPortPause();
     }
-    else if(pressed(EKeys::LeftMouseButton)){FVector o,d;if(PC->DeprojectMousePositionToWorld(o,d))Pick(o,d);}
-    if(pressed(EKeys::BackSpace))Selected.Reset();
+    else if(!InShop&&pressed(EKeys::LeftMouseButton)){FVector o,d;if(PC->DeprojectMousePositionToWorld(o,d))Pick(o,d);}
+    if(!InShop&&pressed(EKeys::BackSpace))Selected.Reset();
     // Camera/inspection are shared; standalone shortcuts must never mutate a network match.
-    if(GM&&GetNetMode()==NM_Standalone)
+    if(!InShop&&GM&&GetNetMode()==NM_Standalone)
     {
         if(!bRoster)
         {
@@ -622,7 +630,7 @@ void AFCOverviewHUD::DrawHUD(){
         const double Delta=FApp::GetDeltaTime();
         if(FMath::IsFinite(Delta)&&Delta>UE_SMALL_NUMBER)
             DrawText(FString::Printf(TEXT("%.0f FPS"),FMath::Min(999.0,1.0/Delta)),
-                FLinearColor::White,FMath::Max(12.f,Canvas->ClipX-100.f),Canvas->ClipX>=1055.f?88.f:18.f);
+                FLinearColor::White,FMath::Max(12.f,Canvas->ClipX-100.f),48.f);
     }
     if(CameraHUDGame&&CameraHUDGame->IsAtnya())FCAtnyaLabels::Draw(*this,*PC,*P,Projection,Canvas->ClipX,Canvas->ClipY,w,false);
     else FCShilnaLandmarkHUD::Draw(*this,*PC,*P,CameraHUDGame,Projection,Canvas->ClipX,Canvas->ClipY,w,false);
@@ -836,6 +844,19 @@ void AFCOverviewHUD::DrawHUD(){
             DrawText(TEXT("КАРТА"),FLinearColor::White,M.x+5,M.y+3);
         }
     }
+    const bool SharedHUD=bFullPort&&bRustSoloHUD&&FCAuthoredMap::IsAuthored(CameraHUDGame->GetSoloMap());
+    if(SharedHUD){
+        const auto* G=CameraHUDGame;
+        const auto* Clock=G->FindComponentByClass<UFCObjectiveLoopComponent>();
+        if(Clock){
+            const int W=Canvas->SizeX,H=Canvas->SizeY;
+            const bool Deploy=G->IsSoloDeploymentPhase();
+            FCMatchHudPresentation::DrawHeader(*this,W,{G->GetSoloMap(),Deploy,Clock->IsParityDestruction(),Clock->GetSecondsRemaining(),Clock->GetAmberScore(),Clock->GetTealScore(),G->GetSoloShopBalance()});
+            const FString Action=G->CanConfirmSoloReady()?TEXT("Готов [Enter]"):G->CanCycleSoloSpeed()?FString(TEXT("Скорость "))+G->SoloSpeedLabel():FString();
+            const FString Hint=!inspect.IsEmpty()?inspect:Deploy?FString(TEXT("Ctrl + ЛКМ: поставить в своей зоне")):FString(FCMatchHudPresentation::MoveHelp());
+            FCMatchHudPresentation::DrawRail(*this,W,H,false,P->IsHelpVisible(),G->IsSoloShopAvailable(),Hint,Action);
+        }
+    }else{
     DrawRect(FLinearColor(.025f,.033f,.045f,.84f),12,12,w,inspect.IsEmpty()?34.f:60.f);
     DrawText(TEXT("FRONTLINE  /  Обзор окружения"),FLinearColor(.75f,.89f,1.f),23,18);
     if(bShilnaTacticalGuide&&!P->IsHelpVisible()&&w>=315.f)
@@ -877,14 +898,16 @@ void AFCOverviewHUD::DrawHUD(){
             }
         }
     }
+    }
     if(P->IsHelpVisible()&&Canvas->ClipY>230){
         // Keep the compact camera guide on small viewports; expand to the actual
         // FullPort input bindings only where the extra lines fit.
         const bool bExpanded=bFullPort&&Canvas->ClipY>=400.f&&Canvas->ClipX>=620.f;
         const bool bShilnaHint=GetNetMode()==NM_Standalone&&IsShilnaMatchWorld(GetWorld());
         const float BaseHeight=bExpanded?130.f:82.f;
-        const float h=BaseHeight+(bShilnaHint?23.f:0.f);
-        const float y=Canvas->ClipY-h-12.f;
+        const bool bMovementHelp=SharedHUD&&!CameraHUDGame->IsSoloDeploymentPhase();
+        const float h=BaseHeight+(bShilnaHint?23.f:0.f)+(bMovementHelp?23.f:0.f);
+        const float y=Canvas->ClipY-h-(SharedHUD?60.f:12.f);
         DrawRect(FLinearColor(.02f,.03f,.04f,.84f),12,y,w,h);
         const auto GuideLine=[&](const TCHAR* Long,const TCHAR* Short,float LineY,FLinearColor Ink)
         {
@@ -912,6 +935,8 @@ void AFCOverviewHUD::DrawHUD(){
             const TCHAR* Hint=bShilnaCompact?(w>=580.f?CompactHintWide:CompactHint):TEXT("O: \u0432\u0441\u044f \u043a\u0430\u0440\u0442\u0430");
             DrawText(Hint,FLinearColor::White,23,y+BaseHeight-3.f);
         }
+        if(bMovementHelp)GuideLine(FCMatchHudPresentation::MoveHelp(),FCMatchHudPresentation::MoveHelpShort(),
+            y+BaseHeight+(bShilnaHint?23.f:0.f)-3.f,FLinearColor(.58f,.96f,.83f,1.f));
         DrawText(TEXT("WASD / стрелки: сдвиг    Q/E: поворот    колесо: масштаб"),FLinearColor::White,23,y+5);
         if(bShilnaTacticalGuide)
             GuideLine(TEXT("\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0442\u044C H: \u0441\u043A\u0440\u044B\u0442\u044C \u0442\u0430\u0431\u043B\u0438\u0447\u043A\u0438    K: \u0441\u043F\u0440\u0430\u0432\u043A\u0430    Home: \u043A \u0441\u0432\u043E\u0438\u043C    O: \u0432\u0441\u044F \u043A\u0430\u0440\u0442\u0430"),
@@ -942,6 +967,7 @@ void AFCOverviewGameMode::InitGame(const FString& MapName,const FString& Options
     bShilnaRev2=Package==ShilnaRev2Package;
     bAtnya=Package==AtnyaPackage;
     FCAuthoredMap::Set(bAtnya?FCAuthoredMap::Id::Atnya:FCAuthoredMap::Id::Shilna);
+    if(const auto* Env=FCBoardEnvironment::ForWorld(W))FCBoardRoadLoader::Load(Env->Board);
     bShilnaPlus=Package==ShilnaPlusPackage||bAtnya;
     bShilnaScaled=Package==ShilnaScaledPackage||bShilnaRev2||bShilnaPlus;
     bShilnaCompact=Package==ShilnaCompactPackage||bShilnaScaled;

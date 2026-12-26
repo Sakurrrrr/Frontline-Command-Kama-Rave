@@ -5,6 +5,18 @@ inline double Clamp(double x, double lo, double hi) { return x < lo ? lo : (x > 
 inline constexpr double RustPanMultiplier(bool Fast){return Fast?(1.5/.65):1.;}
 inline constexpr double LegacyMaxZoom=12500.,SoloMaxZoom=26000.;
 inline constexpr double SoloBoardTilt=79.,SoloBoardYaw=90.,BoardFov=55.;
+inline constexpr double AuthoredMinZoom=80.;
+inline double AuthoredBoardFit(double HalfX,double HalfY,double Aspect,double Tilt=SoloBoardTilt,double Fov=BoardFov)
+{
+    if(!std::isfinite(HalfX)||!std::isfinite(HalfY)||HalfX<=0.||HalfY<=0.)return 9000.;
+    constexpr double Radians=.01745329251994329577, Reference=16./9.;
+    const double A=std::isfinite(Aspect)?Clamp(Aspect,.25,4.):Reference;
+    const double Ang=Clamp(std::isfinite(Tilt)?Tilt:SoloBoardTilt,0.,90.)*Radians;
+    const double Tan=std::tan(Clamp(std::isfinite(Fov)?Fov:BoardFov,1.,179.)*.5*Radians);
+    const double Horizontal=HalfX/(Tan*(A<Reference?A/Reference:1.));
+    const double Vertical=HalfY*std::sin(Ang)*(A>Reference?A:Reference)/Tan;
+    return ((Horizontal>Vertical?Horizontal:Vertical)+HalfY*std::cos(Ang))*1.12;
+}
 inline double SoloBoardDistance(double Lateral,double Longitudinal,double Aspect)
 {
     if(!std::isfinite(Lateral)||!std::isfinite(Longitudinal)||Lateral<=0.||Longitudinal<=0.)return 9000.;

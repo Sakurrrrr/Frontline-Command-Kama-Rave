@@ -1,5 +1,6 @@
 #include "FCFullPortUnits.h"
 #include "Engine/World.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "FCSoloSquadArt.h"
 #include "FCRustCosmeticMotion.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -29,7 +30,7 @@ void AFCFullPortUnit::BuildSquadArt(int32 Count,UStaticMesh* Whole,const FBox& B
 {
     if(!FCSoloSquadArt::ValidCount(Count)||!IsValid(Whole)||!Bounds.IsValid||!Art||!GetWorld())return;
     if(!SquadArtBatches.IsEmpty())ClearSquadArt();
-    const bool bField=bShilnaTerrainPresentation&&(GetWorld()->GetMapName().EndsWith(TEXT("ShilnaMatchPlus"))||GetWorld()->GetMapName().EndsWith(TEXT("AtnyaMatch")));
+    const bool bField=bShilnaTerrainPresentation&&FCBoardEnvironment::ForWorld(GetWorld())!=nullptr;
     SquadFigureHeight=Bounds.GetSize().Z*SplitVisualScale*(bField?ModelScalePivot->GetComponentScale().Z:1.0);
     const FTransform Rest(FQuat::Identity,SplitVisualOffset,FVector(SplitVisualScale));
     TArray<FTransform> Instances; Instances.Reserve(Count-1);

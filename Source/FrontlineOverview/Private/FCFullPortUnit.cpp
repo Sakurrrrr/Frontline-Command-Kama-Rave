@@ -1,4 +1,6 @@
 #include "FCFullPortUnits.h"
+#include "FCBoardWaypointReceipt.h"
+#include "FCBoardPieceTurn.h"
 #include "FCShilnaWater.h"
 #include "FCAuthoredMap.h"
 #include "FCLegacyHouseUE.h"
@@ -161,6 +163,7 @@ void AFCFullPortUnit::Configure(int32 InId,EFCFullPortSide InSide,EFCFullPortRol
 {
     UnitId=InId; Side=InSide; Role=InRole;
     DesiredVisualYaw=FMath::DegreesToRadians(Art->GetComponentRotation().Yaw);
+    DriveHeadingRadians=DesiredVisualYaw;
     VisualMotion={DesiredVisualYaw,0.0};
     CosmeticTravelMeters=0.0;
     CosmeticClock=0.0;
@@ -510,10 +513,8 @@ void AFCFullPortUnit::AdvanceVisualFacing(float Dt,bool bMoving,bool bPaceVehicl
     const double Frame=FMath::Clamp(static_cast<double>(Dt),0.0,.125);
     CosmeticClock+=Frame;
     if(ShilnaFootRig.Valid())ShilnaFootClock.Step(CosmeticTravelMeters*100.,ShilnaFootRig.WorldHeight,Frame,bMoving);
-    const double OldVisualYaw=VisualMotion.YawRadians;
     VisualMotion.Step(DesiredVisualYaw,bMoving,Frame);
-    if(bPaceVehicle)
-        VisualMotion.YawRadians=FCShilnaGroundVehiclePacing::LimitHeading(OldVisualYaw,VisualMotion.YawRadians,Frame);
+    if(bPaceVehicle)VisualMotion.YawRadians=DriveHeadingRadians; // Already rate-limited by the simulation.
     const bool bSettled=!bMoving&&!HasVisualSettle();
     if(bSettled)VisualMotion={DesiredVisualYaw,0.0};
     // Separate native foot pieces breathe at rest; fallback meshes settle without an idle loop.
@@ -632,9 +633,8 @@ void AFCFullPortUnit::AdvanceUnitSlice(float Dt,bool bPaceVehicle)
                 auto* World=GetWorld();if(!World||!CollisionRoot)return false;
                 const auto D=FCFullPortOrder::Sub(B,A);const double L=FCFullPortOrder::Length(D);
                 if(L<=.001)return true;
-                const auto Probe=FCFullPortOrder::Add(A,FCFullPortOrder::Scale(D,FMath::Min(1.,32./L)));
                 const FCollisionQueryParams Params(SCENE_QUERY_STAT(ShilnaDriveRecovery),false,this);
-                return !World->SweepTestByChannel(FVector(A.X,A.Y,At.Z),FVector(Probe.X,Probe.Y,At.Z),
+                return !World->SweepTestByChannel(FVector(A.X,A.Y,At.Z),FVector(B.X,B.Y,At.Z),
                     FQuat::Identity,ECC_Pawn,FCollisionShape::MakeSphere(CollisionRoot->GetScaledSphereRadius()),
                     Params,FCollisionResponseParams(CollisionRoot->GetCollisionResponseToChannels()));
             };
@@ -652,18 +652,14 @@ void AFCFullPortUnit::AdvanceUnitSlice(float Dt,bool bPaceVehicle)
     double BaseSpeed=bUseBoardPace?FCShilnaBoardPace::Cruise(GetBoardCardGroup(),GetBoardCardId()):FCShilnaBoardPace::LegacyCruise;
     if(bPaceVehicle&&Seconds>0.)
     {
-        double WantedYaw=VisualMotion.YawRadians;
-        for(std::size_t I=0;I<Candidate.Count;++I)
-        {
-            const auto Gap=FCFullPortOrder::Sub(Candidate.Items[I].Pos,{Old.X,Old.Y});
-            if(FMath::Abs(Gap.X)+FMath::Abs(Gap.Y)<=1.e-6)continue;
-            WantedYaw=FMath::Atan2(Gap.Y,Gap.X);
-            break;
-        }
-        // No surface multiplier outside the current canopy cell; no changes to visibility.
+        const double WantedYaw=FCBoardPieceTurn::Aim(Candidate,Old.X,Old.Y,DriveHeadingRadians,false);
+        const auto Turn=FCBoardPieceTurn::Solve(DriveHeadingRadians,WantedYaw,Seconds);
+        DriveHeadingRadians=Turn.Heading;
+        DesiredVisualYaw=DriveHeadingRadians;
+        // A sharp re-order rotates in place first; it is not a blocked path and must not consume a waypoint.
+        if(Turn.TravelScale<=0.){ShilnaGroundVehicleRamp.Reset();AdvanceVisualFacing(Dt,false,true);return;}
         const bool bWooded=FCShilnaForestRules::ForestAt(Old.X,Old.Y);
-        BaseSpeed*=ShilnaGroundVehicleRamp.Average(Seconds)*FCShilnaGroundVehiclePacing::Surface(bWooded)
-            *FCShilnaGroundVehiclePacing::CornerScale(VisualMotion.YawRadians,WantedYaw);
+        BaseSpeed*=ShilnaGroundVehicleRamp.Average(Seconds)*FCShilnaGroundVehiclePacing::Surface(bWooded)*Turn.TravelScale;
     }
     if(bShilnaTerrainPresentation && ShilnaPlusGroundOrders(this)){
         if(!FCShilnaWater::Advance(Candidate,{Old.X,Old.Y},Seconds,BaseSpeed,P,Clear)){
@@ -708,24 +704,29 @@ void AFCFullPortUnit::AdvanceUnitSlice(float Dt,bool bPaceVehicle)
     }
     FHitResult Hit;
     SetActorLocation(Next,true,&Hit);
-    const FVector Step=GetActorLocation()-Old;
-    if(bShilnaTerrainPresentation&&Step.SizeSquared2D()>1.e-2)
-        RefreshShilnaPresentation(!Candidate.Count);
-    const bool bCouldNotFinish=Hit.bBlockingHit && FVector::DistSquared2D(GetActorLocation(),Next)>1.0;
-    if(bCouldNotFinish)
+    const FVector Actual=GetActorLocation();
+    const FVector Step=Actual-Old;
+    const double TravelCm=Step.Size2D();
+    const bool bMoving=FCBoardTravelArt::HasTravel(TravelCm);
+    // Queue advancement is provisional until the engine actually reaches the
+    // requested XY, including a sweep shortened by collision. A shortfall of less
+    // than a centimetre used to discard a waypoint despite never arriving there.
+    const bool bReached=FCBoardWaypointReceipt::Arrived(FVector::DistSquared2D(Actual,Next));
+    if(bShilnaTerrainPresentation&&(bMoving||(bReached&&!Candidate.Count)))
+        RefreshShilnaPresentation(bReached&&!Candidate.Count);
+    // Keep the existing gameplay-facing threshold. Account for all measured
+    // travel in the visual wheels/feet, including an incomplete sweep.
+    if(!bPaceVehicle&&Step.SizeSquared2D()>1.e-2)DesiredVisualYaw=FMath::Atan2(Step.Y,Step.X);
+    if(bMoving)CosmeticTravelMeters+=TravelCm*.01;
+    if(!bReached)
     {
-        Block();return;
+        AdvanceVisualFacing(Dt,bMoving,bPaceVehicle);
+        Block();return; // Preserve original queue; existing bounded recovery owns retries.
     }
-    DriveRecovery.Progress(Step.Size2D());
+    DriveRecovery.Progress(TravelCm);
     Moves=Candidate;
     if(!Moves.Count){ShilnaGroundVehicleRamp.Reset();DriveRecovery.Reset();}
     bBlocked=false;
-    const bool bMoving=Step.SizeSquared2D()>1.e-2;
-    if(bMoving)
-    {
-        DesiredVisualYaw=FMath::Atan2(Step.Y,Step.X);
-        CosmeticTravelMeters+=Step.Size2D()*0.01;
-    }
     AdvanceVisualFacing(Dt,bMoving,bPaceVehicle);
     if(!Moves.Count&&!HasAmbientArtMotion()&&!HasVisualSettle())SetActorTickEnabled(false);
 }

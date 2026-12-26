@@ -13,6 +13,16 @@ using FCFullPortOrder::Point;
 using FCFullPortOrder::Queue;
 using Indices = std::vector<std::size_t>;
 
+// Both play modes compare formation destinations in this map's own board units.
+inline bool SlotFree(Point Candidate,const std::vector<Point>& Claimed,double BoardScale)
+{
+    if(!FCFullPortOrder::Finite(Candidate)||!std::isfinite(BoardScale)||BoardScale<=0.)return false;
+    const double MinGap=12.*BoardScale;
+    for(const auto P:Claimed)
+        if(FCFullPortOrder::Length(FCFullPortOrder::Sub(Candidate,P))<MinGap)return false;
+    return true;
+}
+
 inline Point ApproachOrigin(Point Current, const Queue& Orders, bool bAppend)
 {
     return bAppend && Orders.Count && Orders.Count <= Orders.Items.size()

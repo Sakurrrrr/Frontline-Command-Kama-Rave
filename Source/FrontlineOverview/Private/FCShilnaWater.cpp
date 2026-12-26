@@ -1,7 +1,12 @@
 #include "FCAuthoredMap.h"
+#include "FCBoardEscapeStep.h"
 #include "FCShilnaWater.h"
+#include "FCBoardRouteMode.h"
+#include "FCBoardRoadResources.h"
+#include "FCDriveNetwork.h"
 #include "FCShilnaBuildingCollision.h"
 #include "FCShilnaLocalRoute.h"
+#include "FCBoardLocalWalk.h"
 #include <queue>
 #include <vector>
 #include <utility>
@@ -204,6 +209,14 @@ static bool PlanBase(FCFullPortOrder::Queue& Queue,Point Current,Point Target,FC
     }
     const auto Starts=Connect(Start,Strict,Bounds,R),Goals=Connect(Target,Strict,Bounds,R);
     if(Starts.empty()||Goals.empty())return false;
+    const auto Grid=R==FCShilnaDrivingRecovery::Clearance()?FCDrive::Get(FCAuthoredMap::Active()):nullptr;
+    const auto* Layer=Grid?&Grid->Base[Strict?1:0]:nullptr;
+    if(Layer&&(Layer->Component.size()!=std::size_t(N())||Layer->Clear.size()!=Map().AdjRow[N()]))Layer=nullptr;
+    if(Layer){
+        bool Reachable=false;
+        for(int I:Starts)for(int J:Goals)if(Layer->Component[I]==Layer->Component[J])Reachable=true;
+        if(!Reachable)return false;
+    }
     constexpr double Infinity=std::numeric_limits<double>::infinity();
     std::vector<double> Best(N()+1,Infinity),EndEdge(N(),Infinity);
     std::vector<int> Prev(N()+1,-1);
@@ -221,7 +234,7 @@ static bool PlanBase(FCFullPortOrder::Queue& Queue,Point Current,Point Target,FC
             const int J=Map().Adj[K];const Point Z=Vertex(J);const double G=Best[I]+Distance(V,Z);
             if(G+1.e-8>=Best[J]||!FCFullPortOrder::Fits(Z,Bounds))continue;
             // Water graph edges were baked dry. In the alternate search, reject solid buildings too.
-            if(!GraphEdge(K,V,Z,Strict,R))continue;
+            if(Layer?!Layer->Clear[K]:!GraphEdge(K,V,Z,Strict,R))continue;
             if(G+1.e-8<Best[J]){Best[J]=G;Prev[J]=I;Open.emplace(G+Distance(Z,Target),J);}
         }
     }
@@ -252,6 +265,18 @@ static bool DirectIssue(FCFullPortOrder::Queue& Orders,Point Current,Point Targe
     const auto Hit=[R](Point A,Point B){return FCShilnaBuildingCollision::FirstHit(A,B,R);};
     const auto Corners=[R](int Id){return FCShilnaBuildingCollision::Corners(Id,R+2.);};
     const auto Dry=[R](Point A,Point B){return WideWater(A,B,R);};
+    // Nearby clicks used to consult the whole bridge skeleton even for a single
+    // blocked corner. Prefer a short local walk on both boards; the exact sweep
+    // still decides every leg and failure leaves the command queue untouched.
+    {
+        std::vector<Point> Local;
+        const auto Clear=[R](Point A,Point B){return Impl::Straight(A,B,true,R);};
+        if(FCBoardLocalWalk::Plan(Start,Target,Bounds,R,Clear,Local)&&
+           Local.size()<=Queue::RoutedCapacity-Result.Count){
+            for(std::size_t K=0;K<Local.size();++K)Save(Local[K],K+1==Local.size());
+            Orders=Result;return true;
+        }
+    }
     // First keep the known bridge skeleton and repair each blocked land leg using oriented walls.
     // If a former graph waypoint/edge is inside a building, retry against the stricter graph.
     for(int Pass=0;Pass<2;++Pass){
@@ -277,7 +302,7 @@ static bool DirectIssue(FCFullPortOrder::Queue& Orders,Point Current,Point Targe
     }
     return false;
 }
-bool Issue(FCFullPortOrder::Queue& Orders,Point Current,Point Target,FCFullPortOrder::Pace Pace,bool Append,FCFullPortOrder::Bounds Bounds,double R){
+static bool IssueOrdinary(FCFullPortOrder::Queue& Orders,Point Current,Point Target,FCFullPortOrder::Pace Pace,bool Append,FCFullPortOrder::Bounds Bounds,double R){
     using namespace FCFullPortOrder;
     if(DirectIssue(Orders,Current,Target,Pace,Append,Bounds,R))return true;
     if(!Impl::ValidClearance(R)||Orders.Count>Queue::RoutedCapacity)return false;
@@ -331,6 +356,205 @@ bool Issue(FCFullPortOrder::Queue& Orders,Point Current,Point Target,FCFullPortO
     }
     return false;
 }
+static bool WaterChannel(Point A,Point D,double L,double R){
+    using namespace FCFullPortOrder;
+    const Point Right{D.Y,-D.X};
+    const auto WaterSides=[&](double T){
+        const auto M=Add(A,Scale(D,T));
+        return !OnDryLand(Add(M,Scale(Right,5.*R)))&&!OnDryLand(Sub(M,Scale(Right,5.*R)));
+    };
+    if(WaterSides(L*.5))return true;
+    for(double T=6.*R;T<L-4.*R;T+=6.*R)if(WaterSides(T))return true;
+    return false;
+}
+
+// Separate opposing traffic before the first vehicle reaches the bottleneck.
+// Only split a straight road leg in a dry corridor with water on both sides.
+// Both directions must fit. Never broaden a narrow deck or move a player goal.
+static void KeepRight(FCFullPortOrder::Queue& Q,std::size_t First,Point From,FCFullPortOrder::Bounds Area,double R){
+    using namespace FCFullPortOrder;
+    if(R!=FCShilnaDrivingRecovery::Clearance()||Q.Count+2>Queue::RoutedCapacity)return;
+    for(std::size_t I=First;I<Q.Count&&Q.Count+2<=Queue::RoutedCapacity;++I){
+        const auto W=Q.Items[I];const Point A=From,B=W.Pos;From=B;
+        const double L=Impl::Distance(A,B);
+        if(L<14.*R)continue;
+        const auto D=Scale(Sub(B,A),1./L);
+        const Point Right{D.Y,-D.X};
+        if(!WaterChannel(A,D,L,R))continue;
+        const auto Offset=Scale(Right,1.25*R),Lead=Scale(D,2.*R);
+        const auto Entry=Add(A,Lead),Exit=Sub(B,Lead);
+        const auto Safe=[&](Point P,Point V){
+            return Fits(P,Area)&&Fits(V,Area)&&CanStand(P,R)&&CanStand(V,R)&&
+              Impl::Straight(A,P,true,R)&&Impl::Straight(P,V,true,R)&&Impl::Straight(V,B,true,R);
+        };
+        const auto P=Add(Entry,Offset),V=Add(Exit,Offset);
+        if(!Safe(P,V)||!Safe(Sub(Entry,Offset),Sub(Exit,Offset)))continue;
+        for(std::size_t J=Q.Count;J>I;--J)Q.Items[J+1]=Q.Items[J-1];
+        Q.Items[I]={P,W.Travel,false};Q.Items[I+1]={V,W.Travel,false};
+        Q.Count+=2;I+=2;
+    }
+}
+
+// Fit two independently verified itineraries in the existing fixed-size queue.
+// A player's destination, an active traffic manoeuvre and the current steering
+// target are never substituted. Prefer deleting shallow bends on ordinary moves.
+// A shortcut is legal only after a full footprint sweep, including all houses.
+static bool JoinLeg(FCFullPortOrder::Queue& Prefix,const FCFullPortOrder::Queue& Leg,double R){
+    using namespace FCFullPortOrder;
+    if(!Leg.Count||Leg.Count>Queue::RoutedCapacity||Prefix.Count>Queue::RoutedCapacity)return false;
+    const auto Total=Prefix.Count+Leg.Count;
+    if(Total<=Queue::RoutedCapacity){
+        for(std::size_t I=0;I<Leg.Count;++I)Prefix.Items[Prefix.Count++]=Leg.Items[I];
+        return true;
+    }
+    if(R!=FCShilnaDrivingRecovery::Clearance())return false;
+    constexpr int Slots=int(Queue::RoutedCapacity)*2;
+    const int N=int(Total);
+    struct Bend { Waypoint W; int Prev,Next,Version; };
+    std::array<Bend,Slots> Bends;
+    using Rank=std::pair<double,std::pair<int,int>>;
+    std::priority_queue<Rank,std::vector<Rank>,std::greater<Rank>> Heap;
+    for(int I=0;I<N;++I){
+        const auto K=std::size_t(I);
+        Bends[I]={K<Prefix.Count?Prefix.Items[K]:Leg.Items[K-Prefix.Count],I-1,I+1,0};
+    }
+    // Do not straighten separate traffic lanes back onto the centre of a bridge.
+    std::array<bool,Slots> Locked{};
+    for(int I=1;I<N;++I){
+        const auto A=Bends[I-1].W.Pos,D=Sub(Bends[I].W.Pos,A);
+        const double L=Length(D);
+        if(L>=10.*R&&WaterChannel(A,Scale(D,1./L),L,R))Locked[I-1]=Locked[I]=true;
+    }
+    // Estimate road loss on demand, only when two commands do not fit intact.
+    // The mask influences ranking, never collision or cross-water permissions.
+    const auto Lease=FCBoardRoadResources::MaskFor(FCAuthoredMap::Active());
+    const auto Board=FCAuthoredMap::Bounds();
+    const auto Paved=[&](Point A,Point B){
+        if(!Lease.Ready())return 0.;
+        const auto M=Lease.Data().Data();
+        const auto D=Sub(B,A);
+        int Hits=0;
+        constexpr int Samples=7;
+        for(int I=0;I<Samples;++I){
+            const auto P=Add(A,Scale(D,(I+.5)/Samples));
+            if(!Fits(P,Board))continue;
+            const int X=int((P.X-Board.Min.X)*M.Width/(Board.Max.X-Board.Min.X));
+            const int Y=int((P.Y-Board.Min.Y)*M.Height/(Board.Max.Y-Board.Min.Y));
+            if(X<M.Width&&Y<M.Height&&FCBoardRoadMask::Bits(M,Y*M.Width+X))++Hits;
+        }
+        return Length(D)*Hits/Samples;
+    };
+    const auto Consider=[&](int I){
+        if(I<=0||I>=N-1||Locked[I])return;
+        auto& V=Bends[I];++V.Version;
+        const auto& A=Bends[V.Prev].W;
+        const auto& B=Bends[V.Next].W;
+        if(V.W.IsCommandEnd||V.W.IsTrafficVia||A.IsTrafficVia||B.IsTrafficVia||V.W.Travel!=B.Travel)return;
+        const auto D=Sub(B.Pos,A.Pos),P=Sub(V.W.Pos,A.Pos);
+        const double L2=D.X*D.X+D.Y*D.Y;
+        const double T=std::clamp((P.X*D.X+P.Y*D.Y)/std::max(.000001,L2),0.,1.);
+        const auto Delta=Sub(P,Scale(D,T));
+        double Cost=Length(Delta);
+        if(V.W.Travel==Pace::March){
+            const double Lost=Paved(A.Pos,V.W.Pos)+Paved(V.W.Pos,B.Pos)-Paved(A.Pos,B.Pos);
+            Cost+=std::max(0.,Lost);
+        }
+        Heap.push({Cost,{I,V.Version}});
+    };
+    for(int I=1;I<N-1;++I)Consider(I);
+    int Count=N;
+    // Leave space for a two-point passing lane when terrain permits it.
+    while(Count>int(Queue::RoutedCapacity)-2&&!Heap.empty()){
+        const auto Key=Heap.top().second;Heap.pop();
+        auto& V=Bends[Key.first];
+        if(Key.second!=V.Version)continue;
+        auto& A=Bends[V.Prev];auto& B=Bends[V.Next];
+        if(!Impl::Straight(A.W.Pos,B.W.Pos,true,R))continue;
+        A.Next=V.Next;B.Prev=V.Prev;--Count;
+        Consider(V.Prev);Consider(V.Next);
+    }
+    // Tight S-bends can lock adjacent reductions even when a longer chord
+    // fits. Only try this bounded second pass if the order would be rejected.
+    int Attempts=0;
+    for(int I=0;Count>int(Queue::RoutedCapacity)&&I<N-1&&Attempts<96;I=Bends[I].Next){
+        const auto& A=Bends[I].W;
+        if(A.IsTrafficVia)continue;
+        int Last=Bends[I].Next;
+        for(int Step=1;Step<=6&&Last<N-1;++Step){
+            const auto& B=Bends[Last].W;
+            if(Locked[Last]||B.IsCommandEnd||B.IsTrafficVia||B.Travel!=Bends[Bends[Last].Next].W.Travel)break;
+            Last=Bends[Last].Next;
+        }
+        for(int J=Last;J!=Bends[I].Next&&Attempts<96;J=Bends[J].Prev){
+            if(Bends[J].W.IsTrafficVia)continue;
+            ++Attempts;
+            if(!Impl::Straight(A.Pos,Bends[J].W.Pos,true,R))continue;
+            for(int K=Bends[I].Next;K!=J;K=Bends[K].Next)--Count;
+            Bends[I].Next=J;Bends[J].Prev=I;
+            break;
+        }
+    }
+    if(Count>int(Queue::RoutedCapacity))return false;
+
+    Prefix.Count=0;
+    for(int I=0;I<N;I=Bends[I].Next)Prefix.Items[Prefix.Count++]=Bends[I].W;
+    return true;
+}
+
+static bool IssuePath(FCFullPortOrder::Queue& Orders,Point Current,Point Target,FCFullPortOrder::Pace Pace,bool Append,FCFullPortOrder::Bounds Bounds,double R){
+    // Both solo and network board movement use the same path preference. An
+    // unreviewed/absent authored resource is never interpreted as a road.
+    using namespace FCBoardRouteMode;
+    const auto Map=FCAuthoredMap::Active();
+    const auto Graph=FCBoardRoadResources::For(Map);
+    if(Orders.Count>FCFullPortOrder::Queue::RoutedCapacity)return false;
+    const auto First=Append?Orders.Count:0;
+    const auto Origin=First?Orders.Items[First-1].Pos:Current;
+    const auto Commit=[&](){KeepRight(Orders,First,Origin,Bounds,R);return true;};
+    // Ordinary open-ground clicks stay direct. Use the same verified-clearance
+    // vehicle grid for bridge approaches, march and queue recovery in both modes.
+    if(!Graph.Reviewed && R==FCShilnaDrivingRecovery::Clearance() && Orders.Count<=FCFullPortOrder::Queue::RoutedCapacity){
+        const Point Start=Append&&Orders.Count?Orders.Items[Orders.Count-1].Pos:Current;
+        if(FCFullPortOrder::Fits(Start,Bounds)&&FCFullPortOrder::Fits(Target,Bounds)&&
+           Impl::Distance(Start,Target)>=120.*FCAuthoredMap::Scale()&&
+           (Pace==FCFullPortOrder::Pace::March||!Impl::Straight(Start,Target,true,R))){
+            const auto Grid=FCDrive::Get(Map);
+            const auto Clear=[&](Point A,Point B){return CanStand(A,R)&&CanStand(B,R)&&Impl::Straight(A,B,true,R);};
+            if(Grid&&FCDrive::Route(*Grid,Orders,Current,Target,Pace,Append,Bounds,Clear))return Commit();
+        }
+    }
+    const auto Mask=Pace==FCFullPortOrder::Pace::March?FCBoardRoadResources::MaskFor(Map):FCBoardRoadResources::MaskLease{};
+    const auto Road=MakeProvider(Graph.Reviewed||Mask.Ready(),[&](FCFullPortOrder::Queue& Candidate){
+        if(!Impl::ValidClearance(R))return false;
+        const auto Clear=[&](Point A,Point B){return CanStand(A,R)&&CanStand(B,R)&&Impl::Straight(A,B,true,R);};
+        if(Graph.Reviewed&&FCBoardRoadGraph::Issue(Graph,Candidate,Current,Target,Pace,Append,Bounds,Clear))return true;
+        return Mask.Ready()&&FCBoardRoadMask::Issue(Mask.Data(),Candidate,Current,Target,Pace,Append,Bounds,Clear,R);
+    });
+    const auto Ordinary=[&](FCFullPortOrder::Queue& Candidate){
+        return IssueOrdinary(Candidate,Current,Target,Pace,Append,Bounds,R);
+    };
+    return Accepted(Choose(Orders,Pace==FCFullPortOrder::Pace::March?Request::AuthoredRoadPreferred:Request::Ordinary,Road,Ordinary))&&Commit();
+}
+bool Issue(FCFullPortOrder::Queue& Orders,Point Current,Point Target,FCFullPortOrder::Pace Travel,bool Append,FCFullPortOrder::Bounds Bounds,double R){
+    using namespace FCFullPortOrder;
+    if(Orders.Count>Queue::RoutedCapacity)return false;
+    if(!Append||!Orders.Count||R!=FCShilnaDrivingRecovery::Clearance())
+        return IssuePath(Orders,Current,Target,Travel,Append,Bounds,R);
+    const auto Start=Orders.Items[Orders.Count-1];
+    if(!Start.IsCommandEnd||!Fits(Start.Pos,Bounds)||!Fits(Target,Bounds)||!CanStand(Target,R))return false;
+    if(Length(Sub(Start.Pos,Target))<=.1&&Start.Travel==Travel)return true;
+    if(std::count_if(Orders.Items.begin(),Orders.Items.begin()+Orders.Count,
+        [](const auto& W){return W.IsCommandEnd;})>=int(Queue::Capacity))return false;
+    Queue Leg;
+    if(!IssuePath(Leg,Start.Pos,Target,Travel,false,Bounds,R))return false;
+    if(JoinLeg(Orders,Leg,R))return true;
+    if(Travel==Pace::March && IssuePath(Leg,Start.Pos,Target,Pace::Move,false,Bounds,R)){
+        for(std::size_t I=0;I<Leg.Count;++I)Leg.Items[I].Travel=Travel;
+        if(JoinLeg(Orders,Leg,R))return true;
+    }
+    // A different corridor may still fit without changing the existing prefix.
+    return IssuePath(Orders,Current,Target,Travel,true,Bounds,R);
+}
 bool Repair(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrder::Bounds Bounds,double R,const std::function<bool(Point,Point)>& FirstLeg){
     using namespace Impl;
     using namespace FCFullPortOrder;
@@ -343,25 +567,21 @@ bool Repair(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrder::Bounds
             // Preserve an explicitly queued destination even when the previous command ended there.
             const auto Old=Q.Count;
             const Point From=Old?Q.Items[Old-1].Pos:Start;
-            Queue Leg;if(!Issue(Leg,From,End.Pos,End.Travel,false,Bounds,R)||Old+Leg.Count>Queue::RoutedCapacity)return false;
-            for(std::size_t I=0;I<Leg.Count;++I)Q.Items[Q.Count++]=Leg.Items[I];
+            if(Old&&Q.Items[Old-1].IsCommandEnd&&R==FCShilnaDrivingRecovery::Clearance()&&Distance(From,End.Pos)>.1){
+                if(!Issue(Q,Start,End.Pos,End.Travel,true,Bounds,R))return false;
+            }else{
+                Queue Leg;
+                if(!Issue(Leg,From,End.Pos,End.Travel,false,Bounds,R)||!JoinLeg(Q,Leg,R))return false;
+            }
         }
         return Q.Count>0;
     };
     Queue Candidate;
-    if(Rebuild(Current,Candidate)&&(!FirstLeg||FirstLeg(Current,Candidate.Items[0].Pos))){Orders=Candidate;return true;}
-    // An external collision may not exist in authored board geometry. Try short legal bypasses,
-    // then rejoin the very same queued ends. Never teleport or replace the player's goal.
+    const double Unit=FCAuthoredMap::Scale();
+    if(Rebuild(Current,Candidate)&&(!FirstLeg||(FirstLeg(Current,Candidate.Items[0].Pos)&&FCBoardEscapeStep::ClearPrefix(Candidate,0,Current,32.*Unit,FirstLeg)))){Orders=Candidate;return true;}
     if(!FirstLeg)return false;
-    const auto Delta=Sub(Remaining[0].Pos,Current);const double Angle=std::atan2(Delta.Y,Delta.X);
-    for(const double D:{12.,24.,48.})for(const int Turn:{2,-2,3,-3,1,-1,4,0}){
-        const double A=Angle+Turn*3.14159265358979323846/4.;
-        const Point Via{Current.X+D*std::cos(A),Current.Y+D*std::sin(A)};
-        if(!Fits(Via,Bounds)||!Straight(Current,Via,true,R)||!FirstLeg(Current,Via))continue;
-        Candidate.Clear();Candidate.Items[Candidate.Count++]={Via,Remaining[0].Travel,false};
-        if(Rebuild(Via,Candidate)){Orders=Candidate;return true;}
-    }
-    return false;
+    const auto Free=[&](Point A,Point B){return Straight(A,B,true,R)&&FirstLeg(A,B);};
+    return FCBoardEscapeStep::TryDetour(Orders,Current,Remaining[0].Pos,Remaining[0].Travel,Bounds,Unit,Free,Rebuild);
 }
 bool IssueFormation(FCFullPortOrder::Queue& Orders,Point Current,Point Slot,Point Center,FCFullPortOrder::Pace Pace,bool Append,FCFullPortOrder::Bounds Bounds,double R,const std::function<bool(Point)>& Free){
     using namespace FCFullPortOrder;
@@ -371,7 +591,7 @@ bool IssueFormation(FCFullPortOrder::Queue& Orders,Point Current,Point Slot,Poin
     int Attempts=0;
     // Small slot repair only: don't exchange slots or drive an entire formation into a wet goal.
     const double Angle=std::atan2(Center.Y-Slot.Y,Center.X-Slot.X);
-    for(const double D:{12.,24.})for(const int Side:{0,1,-1,2,-2,4,3,-3}){
+    for(const double D:{12.*FCAuthoredMap::Scale(),24.*FCAuthoredMap::Scale()})for(const int Side:{0,1,-1,2,-2,4,3,-3}){
         const double A=Angle+Side*3.14159265358979323846/4.;
         const Point P{Slot.X+D*std::cos(A),Slot.Y+D*std::sin(A)};
         if(CanStand(P,R)&&(!Free||Free(P))){if(++Attempts>3)return false;if(Try(P))return true;}
@@ -425,13 +645,13 @@ static bool PlanYield(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrd
     // complementary lanes. Keep the first safe short side-step only as a last
     // resort on long routes, where oncoming traffic may need to yield as well.
     Point Fallback{};bool HasFallback=false;
-    for(const double Dst:{6.*S,10.*S,16.*S})for(const double Forward:{.2,0.,-.25})for(const double Side:{1.,-1.}){
+    for(const double Dst:{6.*S,10.*S,16.*S,3.*S,1.5*S,.75*S})for(const double Forward:{.2,0.,-.25})for(const double Side:{1.,-1.}){
         const Point Via=Add(Current,{Dst*(Forward*F.X+Side*F.Y),Dst*(Forward*F.Y-Side*F.X)});
         if(!Fits(Via,Bounds)||!Free(Current,Via)||!Impl::Straight(Current,Via,true,R))continue;
         if(ReentryFree(Via)&&Impl::Straight(Via,Next,true,R))return Insert(Via,nullptr);
         if(Orders.Count+2<=Queue::RoutedCapacity){
-            for(const double Run:{16.*S,32.*S,48.*S}){
-                if(Run>L-2.*R)break;
+            for(const double Run:{16.*S,32.*S,48.*S,8.*S}){
+                if(Run>L-2.*R)continue;
                 Point Exit=Add(Via,Scale(F,Run));
                 if(!Fits(Exit,Bounds)||!Free(Via,Exit)||!ReentryFree(Exit)||
                    !Impl::Straight(Via,Exit,true,R)||!Impl::Straight(Exit,Next,true,R))continue;
@@ -488,20 +708,39 @@ static bool PlanYield(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrd
 bool Yield(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrder::Bounds Bounds,double R,const std::function<bool(Point,Point)>& Free){
     using namespace FCFullPortOrder;
     if(!Free||!Impl::ValidClearance(R)||!Orders.Count||Orders.Count>Queue::RoutedCapacity)return false;
-    if(!Orders.Items[0].IsTrafficVia)return PlanYield(Orders,Current,Bounds,R,Free);
-    // A passing point is a suggestion, not a player command. In dense traffic the
-    // old side lane may be occupied by the time we get there. Replace its prefix
-    // atomically; don't accumulate blind detours or skip any real routed corner.
     Queue Fresh=Orders;
     while(Fresh.Count&&Fresh.Items[0].IsTrafficVia&&!Fresh.Items[0].IsCommandEnd)Fresh.Pop();
     if(!Fresh.Count)return false;
-    const auto Goal=Fresh.Items[0].Pos,D=Sub(Goal,Current);const double L=Length(D);
-    if((L<.001||Free(Current,Add(Current,Scale(D,std::min(1.,48.*FCAuthoredMap::Scale()/L)))))&&Impl::Straight(Current,Goal,true,R)){
-        Orders=Fresh;return true;
+    const double S=FCAuthoredMap::Scale();
+    const auto ClearReturn=[&](Point A,Point B){
+        const auto D=Sub(B,A);const double L=Length(D);
+        return Fits(B,Bounds)&&(L<.001||Free(A,Add(A,Scale(D,std::min(1.,48.*S/L)))))&&Impl::Straight(A,B,true,R);
+    };
+    // A previous passing lane is disposable when the route has reopened.
+    if(Fresh.Count!=Orders.Count&&ClearReturn(Current,Fresh.Items[0].Pos)){Orders=Fresh;return true;}
+    // A parked token can sit exactly on an internal road node. A detour returning
+    // to that node can never clear traffic. Rejoin strictly within this command,
+    // checking the entire new ground corridor and the local traffic horizon.
+    Queue Bypass=Fresh;
+    for(int Skip=0;Skip<3&&Bypass.Count>1;++Skip){
+        const auto W=Bypass.Items[0];
+        if(W.IsCommandEnd||W.Travel!=Bypass.Items[1].Travel||Length(Sub(W.Pos,Current))>24.*S)break;
+        if(Skip==0&&Free(Current,W.Pos))break;
+        Bypass.Pop();
+        const auto Goal=Bypass.Items[0].Pos;
+        if(ClearReturn(Current,Goal)){Orders=Bypass;return true;}
+        if(!Fits(Goal,Bounds))break;
+        Queue Candidate=Bypass;
+        if(!PlanYield(Candidate,Current,Bounds,R,Free))continue;
+        // PlanYield may suggest only a last-resort side step. Do not discard
+        // a real route node unless the re-entry after that step is also safe.
+        const auto Added=Candidate.Count-Bypass.Count;
+        if(Added&&ClearReturn(Candidate.Items[Added-1].Pos,Goal)){Orders=Candidate;return true;}
     }
-    if(PlanYield(Fresh,Current,Bounds,R,Free)){Orders=Fresh;return true;}
-    return false;
+    if(!PlanYield(Fresh,Current,Bounds,R,Free))return false;
+    Orders=Fresh;return true;
 }
+
 bool Advance(FCFullPortOrder::Queue& Orders,Point Current,double Seconds,double Speed,Point& Next,double R){
     using namespace FCFullPortOrder;
     if(!Impl::ValidClearance(R)||Orders.Count>Queue::RoutedCapacity){Next=Current;return false;}

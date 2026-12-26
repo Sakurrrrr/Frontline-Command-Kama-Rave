@@ -43,11 +43,12 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
     // Never "walk" a freshly visible unit from an old location, a deployment
     // reposition or a large snapshot correction. Actual movement uses observed XY only.
     const bool Discontinuity=Fresh||!bRunning||Err>400.;
-    const double Alpha=Discontinuity||Err<.05?1.:1.-FMath::Exp(-19.*Dt);
-    const FVector2D Draw=Old+(XY-Old)*Alpha;
+    auto Track=Fresh?FCBoardTravelArt::SnapshotTrack{}:U->ReplicaTravelArt;
+    const auto Sample=Track.Update({Old.X,Old.Y},{XY.X,XY.Y},Dt,Discontinuity);
+    const FVector2D Draw(Sample.X,Sample.Y);
     const double Travel=FVector2D::Distance(Old,Draw);
     FVector Pos;
-    if(Fresh||Travel>KINDA_SMALL_NUMBER)
+    if(Fresh||FCBoardTravelArt::HasTravel(Travel))
     {
         Pos=Ground(Draw.X,Draw.Y);
         if(Pos.ContainsNaN())return U?U->Model.Get():nullptr;
@@ -99,9 +100,10 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
                 U->GetCosmeticInfantryCount(),U->GetIsReplicated(),U->IsActorTickEnabled(),U->GetActorEnableCollision());
 #endif
     }
-    else if(Travel>KINDA_SMALL_NUMBER)
+    else if(FCBoardTravelArt::HasTravel(Travel))
         U->SetActorLocation(Pos,false,nullptr,ETeleportType::TeleportPhysics);
 
+    U->ReplicaTravelArt=Track; // Only consume a sample after resolving the surface.
     U->DesiredVisualYaw=YawRad;
     if(Discontinuity)
     {
@@ -117,7 +119,7 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
     }
     // Same cosmetic blending, panel calibration, foot support, component LOD and
     // ambient rotor as solo. Only the displayed transform is an interpolation.
-    U->AdvanceVisualFacing(Dt,!Discontinuity&&Travel>.002,U->bShilnaFieldVehicle);
+    U->AdvanceVisualFacing(Dt,!Discontinuity&&FCBoardTravelArt::HasTravel(Travel),U->bShilnaFieldVehicle);
     return U->Model.Get();
 }
 

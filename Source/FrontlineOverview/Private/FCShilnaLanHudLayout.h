@@ -5,8 +5,7 @@ namespace FCShilnaLanHudLayout {
 using FCOverviewMap::Rect;
 inline bool Hit(Rect R,double X,double Y){return FCOverviewMap::Contains(R,X,Y);}
 inline Rect Mini(int W,int H,FCOverviewMap::Extents Board=FCOverviewMap::Compact){
-    const auto M=FCOverviewMap::Layout(W,H,Board);
-    return M.w>0?Rect{M.x,M.y-54,M.w,M.h}:Rect{};
+    return FCOverviewMap::Layout(W,H,Board);
 }
 inline Rect ShopButton(int W,int H){return {12.,double(H)-47.,double(std::min(172,std::max(92,W/5))),34.};}
 inline Rect HelpButton(int W,int H){const auto R=ShopButton(W,H);return {R.x+R.w+5.,R.y,68.,R.h};}

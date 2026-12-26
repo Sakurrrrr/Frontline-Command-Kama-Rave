@@ -1,6 +1,9 @@
 ﻿#include "FCLocalSession.h"
+#include "FCMatchLaunch.h"
 #include "FCFullPortUnits.h"
 #include "FCOverviewMap.h"
+#include "FCAuthoredMap.h"
+#include "FCShilnaLanHudLayout.h"
 #include "FCOverview.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
@@ -208,9 +211,83 @@ namespace
             SLATE_ARGUMENT(AFCLocalNavigationController*,Controller)
         SLATE_END_ARGS()
         bool SupportsKeyboardFocus() const override { return true; }
+        // Keep UI-only focus and the purchase/order barrier intact. Feed only camera
+        // controls from Slate into the same local camera integrator as normal play.
+        using CameraButton=FCReserveCamera::Key;
+        struct Binding {const FKey* Native;CameraButton Camera;};
+        inline static constexpr Binding CameraBindings[]={
+            {&EKeys::W,CameraButton::Forward},
+            {&EKeys::Up,CameraButton::Up},
+            {&EKeys::S,CameraButton::Back},
+            {&EKeys::Down,CameraButton::Down},
+            {&EKeys::A,CameraButton::Left},
+            {&EKeys::Left,CameraButton::ArrowLeft},
+            {&EKeys::D,CameraButton::Right},
+            {&EKeys::Right,CameraButton::ArrowRight},
+            {&EKeys::Q,CameraButton::YawLeft},
+            {&EKeys::E,CameraButton::YawRight},
+            {&EKeys::PageUp,CameraButton::PitchUp},
+            {&EKeys::R,CameraButton::PitchUpAlt},
+            {&EKeys::PageDown,CameraButton::PitchDown},
+            {&EKeys::F,CameraButton::PitchDownAlt},
+            {&EKeys::LeftShift,CameraButton::ShiftL},
+            {&EKeys::RightShift,CameraButton::ShiftR},
+            {&EKeys::LeftControl,CameraButton::CtrlL},
+            {&EKeys::RightControl,CameraButton::CtrlR},
+            {&EKeys::Equals,CameraButton::ZoomIn},
+            {&EKeys::Hyphen,CameraButton::ZoomOut}
+        };
+        static CameraButton CameraKey(const FKey& K)
+        {for(const auto& B:CameraBindings)if(K==*B.Native)return B.Camera;return CameraButton::None;}
+        FCReserveCamera::Frame ConsumeCamera()
+        {
+            // Alt-Tab or any other transfer of focus must not leave movement latched.
+            if(!FSlateApplication::IsInitialized()||!FSlateApplication::Get().IsActive()||!HasAnyUserFocusOrFocusedDescendants())Input={};
+            const auto Out=Input; Input.FinishFrame();return Out;
+        }
+        bool OverPanel(const FPointerEvent& E) const
+        {
+            return !Panel.IsValid()||Panel->GetCachedGeometry().IsUnderLocation(E.GetScreenSpacePosition());
+        }
+        FReply OnKeyUp(const FGeometry&,const FKeyEvent& Event) override
+        {
+            const auto K=CameraKey(Event.GetKey());if(K==FCReserveCamera::Key::None)return FReply::Unhandled();
+            Input.Set(K,false);return FReply::Handled();
+        }
+        FReply OnMouseButtonDown(const FGeometry&,const FPointerEvent& E) override
+        {
+            if(E.GetEffectingButton()==EKeys::MiddleMouseButton&&!OverPanel(E)){
+                Input.Orbit=true;return FReply::Handled().SetUserFocus(SharedThis(this)).CaptureMouse(SharedThis(this));
+            }
+            // Outside the panel the shop still owns the click; never select a unit.
+            return FReply::Handled().SetUserFocus(SharedThis(this));
+        }
+        FReply OnMouseMove(const FGeometry&,const FPointerEvent& E) override
+        {
+            if(!Input.Orbit||!HasMouseCapture())return FReply::Unhandled();
+            const auto D=E.GetCursorDelta();Input.DX+=D.X;Input.DY-=D.Y;return FReply::Handled();
+        }
+        FReply OnMouseButtonUp(const FGeometry&,const FPointerEvent& E) override
+        {
+            if(E.GetEffectingButton()==EKeys::MiddleMouseButton&&HasMouseCapture()){
+                Input.Orbit=false;return FReply::Handled().ReleaseMouseCapture();
+            }
+            return FReply::Handled();
+        }
+        void OnMouseCaptureLost(const FCaptureLostEvent& E) override
+        {Input.Orbit=false;Input.DX=Input.DY=0.;SCompoundWidget::OnMouseCaptureLost(E);}
+        FReply OnMouseWheel(const FGeometry&,const FPointerEvent& E) override
+        {
+            if(!OverPanel(E)&&!Input.Orbit)Input.Wheel+=E.GetWheelDelta();
+            // The scroll-box children above got first refusal; never zoom under the panel.
+            return FReply::Handled();
+        }
+
         FReply OnPreviewKeyDown(const FGeometry&,const FKeyEvent& Event) override
         {
             if(Event.GetKey()==EKeys::V||Event.GetKey()==EKeys::B||Event.GetKey()==EKeys::Escape){if(!Event.IsRepeat())return Close();return FReply::Handled();}
+            const auto K=CameraKey(Event.GetKey());
+            if(K!=FCReserveCamera::Key::None){Input.Set(K,true,Event.IsRepeat());return FReply::Handled();}
             const int32 Slot=SoloQuickSlot(Event.GetKey());
             if(Slot!=INDEX_NONE&&!Event.IsRepeat()&&!Event.IsControlDown()&&!Event.IsAltDown()&&!Event.IsShiftDown())
             {
@@ -222,6 +299,8 @@ namespace
         void Construct(const FArguments& P)
         {
             Owner=P._Controller;
+            // Preserve a pan or modifier that was already held before opening the shop.
+            if(Owner.IsValid())for(const auto& B:CameraBindings)if(Owner->IsInputKeyDown(*B.Native))Input.Set(B.Camera,true,true);
             if(const auto* Game=Mode())if(const auto Shop=Game->GetSoloShopView())
             {
                 for(int32 I=0;I<FCSoloShop::Tabs;++I)Counts[I]=static_cast<int32>(Shop->Categories[I].size());
@@ -248,7 +327,7 @@ namespace
                 .EntryOpen([this](int32 I){const auto* Game=Mode();return Game&&Game->CanSetSoloReserveEntry(I);})
                 .OnPick_Lambda([this](int32 Entry){if(auto* Game=Mode())Game->SetSoloReserveEntry(Entry);});
             ChildSlot.HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(16)
-            [SNew(SBox).WidthOverride(680.f)
+            [SAssignNew(Panel,SBox).WidthOverride(680.f)
               [SNew(SBorder).Padding(12).BorderBackgroundColor(FLinearColor(.025f,.039f,.046f,.96f))
                 [SNew(SVerticalBox)
                   +SVerticalBox::Slot().AutoHeight().Padding(2)
@@ -320,6 +399,8 @@ namespace
         }
     private:
         TWeakObjectPtr<AFCLocalNavigationController> Owner;
+        FCReserveCamera::Frame Input;
+        TSharedPtr<SBox> Panel;
         TSharedPtr<SUniformGridPanel> Grid;
         int32 Category=0;
         int32 Counts[FCSoloShop::Tabs]={};
@@ -660,9 +741,11 @@ UFCMatchSession* UFCMatchSession::Find(const UObject* Context)
 
 bool UFCMatchSession::StartLocal(APlayerController* PC,const FCMatch::Config& C,const FCMatch::DeckSnapshot& Deck)
 {
-    if(!IsLocalMatch(PC)||!FCMatch::Valid(C))return false;
-    const FString Map=UnrealString(FCMatch::Worlds[FCMatch::Index(C.Map)].Package);
-    const std::string Wire=FCMatch::Encode(C);
+    if(!IsLocalMatch(PC))return false;
+    const auto Launch=FCMatchLaunch::Prepare(C,Deck);
+    if(!Launch)return false;
+    const FString Map=UnrealString(Launch->Environment.Package);
+    const std::string& Wire=Launch->Options;
     if(Wire.empty()||!FPackageName::DoesPackageExist(Map)||!State.Queue(C,Deck))return false;
     PC->SetInputMode(FInputModeGameOnly());
     UE_LOG(LogTemp,Display,TEXT("FRONTLINE_HQ_ROUTE_ACCEPTED %s"),*UnrealString(FCMatch::OptionFieldsJson(C)));
@@ -812,37 +895,42 @@ bool AFCLocalNavigationController::InputKey(const FInputKeyEventArgs& Args)
                 if((Args.Event==IE_Pressed||Args.Event==IE_DoubleClick) && bHasPointer && !IsInputKeyDown(EKeys::MiddleMouseButton))
                 {
                     int32 W=0,H=0; GetViewportSize(W,H);
-                    const auto* ViewPawn=Cast<AFCOverviewPawn>(GetPawn());
+                    auto* ViewPawn=Cast<AFCOverviewPawn>(GetPawn());
                     if(auto* Game=Cast<AFCOverviewGameMode>(GM);Game&&ViewPawn)
                     {
                         const bool bInspected=!ViewPawn->GetInspection().IsEmpty();
+                        const bool Shared=Game->UsesSelectedParity()&&FCAuthoredMap::IsAuthored(Game->GetSoloMap());
+                        const auto Ready=Shared?FCShilnaLanHudLayout::ReadyButton(W,H):FCOverviewMap::ReadyHud(W,bInspected);
+                        const auto Reserve=Shared?FCShilnaLanHudLayout::ShopButton(W,H):FCOverviewMap::ReserveHud(W,bInspected);
+                        if(Shared&&FCOverviewMap::Contains(FCShilnaLanHudLayout::HelpButton(W,H),X,Y)){ViewPawn->ToggleMatchHelp();return true;}
                         // This rectangle belongs to Ready during deployment and speed in play.
-                        if(Game->CanCycleSoloSpeed()&&FCOverviewMap::Contains(FCOverviewMap::ReadyHud(W,bInspected),X,Y))
+                        if(Game->CanCycleSoloSpeed()&&FCOverviewMap::Contains(Ready,X,Y))
                         {
                             Game->CycleSoloSpeed();
                             return true;
                         }
-                        if(Game->CanConfirmSoloReady()&&FCOverviewMap::Contains(FCOverviewMap::ReadyHud(W,bInspected),X,Y))
+                        if(Game->CanConfirmSoloReady()&&FCOverviewMap::Contains(Ready,X,Y))
                         {
                             Game->ConfirmSelectedReady();
                             return true;
                         }
-                        if(Game->IsSoloShopAvailable()&&FCOverviewMap::Contains(FCOverviewMap::ReserveHud(W,bInspected),X,Y))
+                        if(Game->IsSoloShopAvailable()&&FCOverviewMap::Contains(Reserve,X,Y))
                         {
                             OpenSoloShop();
                             if(ShopOverlay.IsValid())return true;
                         }
+                        if(Shared&&(Y<40||Y>=H-53))return true;
                     }
                     double WX=0,WY=0;
                     const auto* MiniMode=Cast<AFCOverviewGameMode>(GM);
-                    const auto Board=MiniMode&&MiniMode->IsShilnaCompact()?FCOverviewMap::Compact:FCOverviewMap::Standard;
+                    const auto& D=FCAuthoredMap::Desc(FCAuthoredMap::ForWorld(MiniMode?MiniMode->GetSoloMap():FCMatch::World::Shilna));
+                    const auto Board=MiniMode&&MiniMode->IsShilnaCompact()?FCOverviewMap::Extents{D.X,D.Y}:FCOverviewMap::Standard;
                     const auto Mini=MiniMode&&MiniMode->UsesSelectedParity()?FCOverviewMap::Layout(W,H,Board):FCOverviewMap::Rect{};
                     if(FCOverviewMap::PickCamera(Mini,X,Y)==FCOverviewMap::CameraPick::None&&!FCOverviewMap::ToWorld(Mini,X,Y,WX,WY,Board))
                     {
                         if(bCtrl&&MiniMode&&MiniMode->IsSoloDeploymentPhase())
                         {
-                            if(!FCOverviewMap::Contains(FCOverviewMap::ReserveHud(W,ViewPawn&&!ViewPawn->GetInspection().IsEmpty()),X,Y))
-                                Roster->PlaceSelectedDeployment(this,{X,Y});
+                            Roster->PlaceSelectedDeployment(this,{X,Y});
                             return true;
                         }
                         Roster->BeginViewportSelection({X,Y});
@@ -1070,6 +1158,11 @@ void AFCLocalNavigationController::OpenSoloShop()
     Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
     SetInputMode(Mode);
     bShowMouseCursor=true;
+}
+bool AFCLocalNavigationController::ReadSoloShopCamera(FCReserveCamera::Frame& Out)
+{
+    if(!ShopOverlay.IsValid()||Overlay.IsValid()||bFinished)return false;
+    Out=StaticCastSharedPtr<SFCSoloShop>(ShopOverlay)->ConsumeCamera();return true;
 }
 void AFCLocalNavigationController::CloseSoloShop(bool bRestoreInput)
 {

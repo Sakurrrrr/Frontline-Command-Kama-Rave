@@ -1,5 +1,6 @@
 // Static source-authenticated landmarks for Shilna Plus only. Presentation only.
 // Never creates an actor or changes match goals, orders, collisions, or visibility.
+#include "FCBoardPlaceCaptions.h"
 namespace FCShilnaLandmarkHUD
 {
     namespace
@@ -28,17 +29,16 @@ namespace FCShilnaLandmarkHUD
             return T*T*(3.-2.*T);
         }
 
-        void Draw(AHUD& HUD,APlayerController& PC,const AFCOverviewPawn& Pawn,
-            const AFCOverviewGameMode* Mode,const FCShilnaHUDProjection& Projection,double W,double H,double ScoreWidth,bool bScenery)
+        void DrawBoard(AHUD& HUD,APlayerController& PC,const FCShilnaHUDProjection& Projection,
+            double W,double H,double ScoreWidth,bool bScenery,bool bHelp,double CameraDistance,
+            const AFCOverviewGameMode* SoloMarkerSource)
         {
-            if(!Mode||!Mode->UsesShilnaSourceCover()||W<620.||H<400.||PC.IsInputKeyDown(EKeys::H))return;
-            FVector Eye;FRotator ViewRotation;
-            PC.GetPlayerViewPoint(Eye,ViewRotation);
-            const float Alpha=bScenery?1.f:static_cast<float>(OpacityAt(FVector::Dist(Eye,Pawn.GetActorLocation())));
+            if(W<620.||H<400.||PC.IsInputKeyDown(EKeys::H))return;
+            const float Alpha=bScenery?1.f:static_cast<float>(OpacityAt(CameraDistance));
             if(Alpha<.12f)return;
 
             using FCOverviewMap::Rect;
-            std::array<Rect,14> Used{};
+            std::array<Rect,32> Used{};
             std::size_t Index=0;
             const auto Reserve=[&](Rect R){if(Index<Used.size())Used[Index++]=R;};
             Reserve({8.,8.,ScoreWidth+12.,bScenery?72.:155.});
@@ -46,14 +46,22 @@ namespace FCShilnaLandmarkHUD
             {
                 Reserve({FMath::Max(0.,W-390.),8.,382.,100.}); // Unit selection/commands.
                 Reserve({8.,H-39.,W-16.,31.}); // Context prompts.
-                if(Pawn.IsHelpVisible())Reserve({8.,H-174.,ScoreWidth+12.,164.});
+                if(bHelp)Reserve({8.,H-174.,ScoreWidth+12.,164.});
                 const Rect Mini=FCOverviewMap::Layout(static_cast<int>(W),static_cast<int>(H),FCOverviewMap::Compact);
                 if(Mini.w>0.)Reserve({Mini.x-6.,Mini.y-32.,Mini.w+12.,Mini.h+38.});
-                for(int32 I=0;I<3;++I)
+                // Networked matches have no solo GameMode. Reserve the actual LAN
+                // map-label rectangles; this data is only used for text overlap.
+                if(!SoloMarkerSource)for(const auto& Area:FCShilnaObjectiveAreas::Areas)
+                {
+                    FVector2D Mid;
+                    if(Projection.Project({Area.Center.X,Area.Center.Y,0.},Mid))
+                        Reserve({Mid.X-92.,Mid.Y-15.,184.,26.});
+                }
+                if(SoloMarkerSource)for(int32 I=0;I<3;++I)
                 {
                     FVector Center;float Radius;
                     FVector2D Mid;
-                    if(!Mode->GetSoloMapMarkerGeometry(I,Center,Radius)||
+                    if(!SoloMarkerSource->GetSoloMapMarkerGeometry(I,Center,Radius)||
                        !Projection.Project(Center+FVector(0,0,36.),Mid))continue;
                     double X=Mid.X-95.,Y=Mid.Y-19.,R=Mid.X+95.,B=Mid.Y+22.;
                     for(const FVector& V:{FVector(Radius,0,4.),FVector(-Radius,0,4.),
@@ -93,7 +101,20 @@ namespace FCShilnaLandmarkHUD
                 Reserve(R);
             }
         }
+        void Draw(AHUD& HUD,APlayerController& PC,const AFCOverviewPawn& Pawn,
+            const AFCOverviewGameMode* Mode,const FCShilnaHUDProjection& Projection,double W,double H,double ScoreWidth,bool bScenery)
+        {
+            if(!Mode||!Mode->UsesShilnaSourceCover())return;
+            FVector Eye;FRotator ViewRotation;PC.GetPlayerViewPoint(Eye,ViewRotation);
+            DrawBoard(HUD,PC,Projection,W,H,ScoreWidth,bScenery,Pawn.IsHelpVisible(),FVector::Dist(Eye,Pawn.GetActorLocation()),Mode);
+        }
     }
+}
+
+void FCBoardPlaceCaptions::DrawShilna(AHUD& HUD,APlayerController& PC,const FCShilnaHUDProjection& Projection,
+    double CameraDistance,double W,double H,double ScoreWidth,bool bHelp)
+{
+    FCShilnaLandmarkHUD::DrawBoard(HUD,PC,Projection,W,H,ScoreWidth,false,bHelp,CameraDistance,nullptr);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

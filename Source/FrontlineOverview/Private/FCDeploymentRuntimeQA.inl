@@ -187,8 +187,7 @@ template<class Focus> void Tick(APlayerController* Base,AFCOverviewGameMode* Gam
         if(!Placed.Equals(Dry,2.)||Unit->HasMoveOrder())
         {Fail(TEXT("instant_place_not_at_click_or_created_order"));return;}
         int32 W=0,H=0;PC->GetViewportSize(W,H);
-        const auto* Pawn=Cast<AFCOverviewPawn>(PC->GetPawn());
-        const auto Ready=FCOverviewMap::ReadyHud(W,Pawn&&!Pawn->GetInspection().IsEmpty());
+        const auto Ready=FCShilnaLanHudLayout::ReadyButton(W,H);
         if(Ready.w<=0.||!Click({Ready.x+Ready.w*.5,Ready.y+Ready.h*.5},false)
            ||Game->IsSoloDeploymentPhase()||!Rules->IsMatchRunning())
         {Fail(TEXT("native_ready_button_failed"));return;}

@@ -5,6 +5,7 @@
 #include "FCShilnaForestRules.h"
 #include "FCShilnaBoardPace.h"
 #include "FCShilnaGroundVehiclePacing.h"
+#include "FCBoardPieceTurn.h"
 #include "FCShilnaDrivingRecovery.h"
 #include "FCShilnaDrivingTraffic.h"
 #include "FCShilnaLanWire.h"
@@ -234,10 +235,13 @@ struct Game {
                         continue;
                     }
                     auto p=u.pos;double speed=FCShilnaBoardPace::CruiseById(u.cardId)*(u.reverse?.65:1.);
-                    const double oldRad=u.yaw/Deg;double desired=oldRad;
-                    for(std::size_t k=0;k<u.path.Count;++k){const auto gap=Order::Sub(u.path.Items[k].Pos,p);
-                        if(std::abs(gap.X)+std::abs(gap.Y)>.000001){desired=std::atan2(gap.Y,gap.X)+(u.reverse?3.14159265358979323846:0.);break;}}
-                    if(vehicle)speed*=u.paceRamp.Average(slice)*Pace::Surface(FCShilnaForestRules::ForestAt(p.X,p.Y))*Pace::CornerScale(oldRad,desired);
+                    const double oldRad=u.yaw/Deg;
+                    if(vehicle){
+                        const auto Turn=FCBoardPieceTurn::Solve(oldRad,FCBoardPieceTurn::Aim(u.path,p.X,p.Y,oldRad,u.reverse),slice);
+                        u.yaw=Deg*Turn.Heading;
+                        if(Turn.TravelScale<=0.){u.paceRamp.Reset();continue;}
+                        speed*=u.paceRamp.Average(slice)*Pace::Surface(FCShilnaForestRules::ForestAt(p.X,p.Y))*Turn.TravelScale;
+                    }
                     Order::Queue Candidate=u.path;
                     if(u.card().bAir)p=Order::Advance(Candidate,p,slice,speed);
                     else if(!FCShilnaWater::Advance(Candidate,u.pos,slice,speed,p,u.clearance())){u.paceRamp.Reset();u.recovery.Block();if(u.recovery.Exhausted())u.enter=-1;continue;}
@@ -270,9 +274,9 @@ struct Game {
                         u.trafficWaiting=false;u.convoyWait=0.;traffic.Put(u.id,p);
                     }
                     u.path=Candidate;
-                    if(Order::Length(Order::Sub(p,u.pos))>.000001){
+                    if(!vehicle&&Order::Length(Order::Sub(p,u.pos))>.000001){
                         const double target=std::atan2(p.Y-u.pos.Y,p.X-u.pos.X)+(u.reverse?3.14159265358979323846:0.);
-                        u.yaw=Deg*Pace::Angle(vehicle?Pace::LimitHeading(oldRad,target,slice):target);
+                        u.yaw=Deg*Pace::Angle(target);
                     }
                     u.recovery.Progress(Order::Length(Order::Sub(p,u.pos)));u.pos=p;
                 }

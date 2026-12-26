@@ -5,6 +5,7 @@
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "InputCoreTypes.h"
 
 // Passive place captions transcribed from the user's orange overlay.
@@ -38,7 +39,7 @@ inline double OpacityAt(double Distance) {
     if(!FMath::IsFinite(Distance))return 0.;
     const double T=FMath::Clamp((Distance-2400.)/3200.,0.,1.);return T*T*(3.-2.*T);
 }
-inline bool IsAtnya(const UWorld* W){return W&&W->GetMapName().EndsWith(TEXT("AtnyaMatch"));}
+inline bool IsAtnya(const UWorld* W){return FCBoardEnvironment::ForWorld(W)==&FCBoardEnvironment::Atnya;}
 inline void Draw(AHUD& HUD,APlayerController& PC,const FCShilnaHUDProjection& Projection,
     double Distance,double W,double H,double ScoreWidth,bool bHelp,bool bScenery=false)
 {

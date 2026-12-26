@@ -1,4 +1,7 @@
 #include "FCMenuNative.h"
+#include "FCCampaignGallery.h"
+#include "FCMapLibrary.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "FCShilnaLanMenu.h"
 #include "FCDeckWorkshop.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -380,6 +383,10 @@ public:
                     [SNew(STextBlock).Text(LOCTEXT("HQBadge","КОМАНДНЫЙ ПУНКТ")).ColorAndOpacity(Mint)]
                 ]
                 +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[BuildTabs()]
+                +SVerticalBox::Slot().AutoHeight()
+                [SNew(STextBlock).AutoWrapText(true).ColorAndOpacity(Gold)
+                 .Text_Lambda([this](){return MapLibraryError;})
+                 .Visibility_Lambda([this](){return MapLibraryError.IsEmpty()?EVisibility::Collapsed:EVisibility::Visible;})]
                 +SVerticalBox::Slot().FillHeight(1.f)
                 [
                     SAssignNew(Pages,SWidgetSwitcher)
@@ -423,7 +430,11 @@ public:
         if(RustPreview && Pages && Pages->GetActiveWidgetIndex()==1 && E.GetKey()==EKeys::Escape)return CancelRustPreview();
         if(!Pages)return SCompoundWidget::OnPreviewKeyDown(G,E);
         if(E.GetKey()==EKeys::Escape&&!E.IsRepeat()&&Pages->GetActiveWidgetIndex()==0&&PlayView!=EPlayView::Home)
-        {OpenPlayView(EPlayView::Home);return FReply::Handled();}
+        {
+            if(PlayView==EPlayView::Campaign&&CampaignGallery&&CampaignGallery->HandleBack())
+                return FReply::Handled();
+            OpenPlayView(EPlayView::Home);return FReply::Handled();
+        }
         using namespace FCMenuShortcuts;
         const FKey Physical=E.GetKey();
         const Key K=Physical==EKeys::Tab?Key::Tab:Physical==EKeys::F?Key::F:
@@ -505,6 +516,8 @@ private:
     TSharedPtr<SEditableTextBox> ProfileSearch;
     TSharedPtr<SButton> ShortcutTabs[FCMenuShortcuts::TabCount];
     TSharedPtr<FCCatalogPreview::SPreview> CatalogPreview;
+    TSharedPtr<SFCCampaignGallery> CampaignGallery;
+    FText MapLibraryError;
     FCScenarioPreview::Picker RoutePicker;
     int32 Preset=-1, Mode=0, Quality=2, PersistedMenuGroup=0;
     float FpsDraft=0.f;
@@ -683,13 +696,16 @@ private:
 
 
     // A front door shared by both match types. Selecting a mode opens its setup, not a match.
-    enum class EPlayView : uint8 { Home, Solo, Lan, Exit };
+    enum class EPlayView : uint8 { Home, Solo, Lan, Exit, Campaign };
     EPlayView PlayView=EPlayView::Home;
     TSharedPtr<SBox> WorkshopHost;
     bool WorkshopMounted=false;
     void OpenPlayView(EPlayView View)
     {
-        if(SwitchHQTab(0))PlayView=View;
+        if(SwitchHQTab(0)){
+            PlayView=View;
+            if(View==EPlayView::Campaign&&CampaignGallery)CampaignGallery->SetPageActive(true);
+        }
     }
     TSharedRef<SWidget> SectionTitle(const FText& Eyebrow,const FText& Title,const FText& Hint)
     {
@@ -699,15 +715,16 @@ private:
         [SNew(STextBlock).Text(Title).ColorAndOpacity(Pale).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),25))]
         +SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(Hint).ColorAndOpacity(Pale).AutoWrapText(true)];
     }
-    TSharedPtr<FSlateDynamicImageBrush> HQShots[3];
-    TSharedPtr<SButton> ModeButtons[2];
+    TSharedPtr<FSlateDynamicImageBrush> HQShots[4];
+    TSharedPtr<SButton> ModeButtons[2],EntryButtons[2];
 
     void LoadHQShots()
     {
         if(!FApp::CanEverRender()||FParse::Param(FCommandLine::Get(),TEXT("nullrhi"))||!FSlateApplication::IsInitialized()||!FSlateApplication::Get().GetRenderer())return;
-        const TCHAR* Names[]={TEXT("ShilnaOverview.png"),TEXT("ShilnaVillage.png"),TEXT("ShilnaForest.png")};
-        for(int32 I=0;I<3;++I){
-            const FString Path=FPaths::Combine(FPaths::ProjectContentDir(),TEXT("Slate/FrontlineHQ"),Names[I]);
+        const TCHAR* Names[]={TEXT("Slate/FrontlineHQ/ShilnaOverview.png"),TEXT("Slate/FrontlineHQ/ShilnaVillage.png"),
+                              TEXT("Slate/FrontlineHQ/ShilnaForest.png"),TEXT("CampaignAtlas/HQ_Preview.png")};
+        for(int32 I=0;I<4;++I){
+            const FString Path=FPaths::Combine(FPaths::ProjectContentDir(),Names[I]);
             const FName Resource(*Path);
             const FIntPoint Size=FSlateApplication::Get().GetRenderer()->GenerateDynamicImageResource(Resource);
             if(Size.X>0 && Size.Y>0)
@@ -761,13 +778,79 @@ private:
                     })]]
             ];
     }
+
+    // Home-screen entries: discoverable visual cards, not additional top tabs.
+    TSharedRef<SWidget> EntryCard(int32 Id)
+    {
+        const bool bStory=Id==0;
+        const FLinearColor Signal=bStory?Gold:Mint;
+        const FText Code=bStory?LOCTEXT("HQArchiveCode","2046 \u2014 2047   /   \u0410\u0422\u041b\u0410\u0421"):LOCTEXT("HQ3DCode","3D   /   2 \u041a\u0410\u0420\u0422\u042b");
+        const FText Title=bStory?LOCTEXT("HQArchiveTitle","\u0421\u044e\u0436\u0435\u0442 \u043a\u0430\u043c\u043f\u0430\u043d\u0438\u0438"):LOCTEXT("HQ3DTitle","\u041e\u0431\u0437\u043e\u0440 \u043a\u0430\u0440\u0442");
+        const FText Hint=bStory?LOCTEXT("HQArchiveInfo","\u0425\u0440\u043e\u043d\u0438\u043a\u0430, \u043a\u0430\u0440\u0442\u044b \u0438 \u043b\u0438\u0446\u0430 \u0441\u043e\u0431\u044b\u0442\u0438\u0439"):LOCTEXT("HQ3DInfo","\u0428\u0438\u043b\u044c\u043d\u0430 \u0438 \u0410\u0442\u043d\u044f \u0432 3D");
+        const FText OpenCaption=bStory?LOCTEXT("HQArchiveOpen","\u0427\u0438\u0442\u0430\u0442\u044c  >"):LOCTEXT("HQ3DOpen","\u0421\u043c\u043e\u0442\u0440\u0435\u0442\u044c  >");
+        return SAssignNew(EntryButtons[Id],SButton)
+            .Tag(FName(bStory?TEXT("FCCampaignCard"):TEXT("FCMapLibraryCard")))
+            .HAlign(HAlign_Fill).VAlign(VAlign_Fill).ContentPadding(0)
+            .ButtonStyle(FCoreStyle::Get(),"NoBorder")
+            .ToolTipText_Lambda([this,bStory](){return bStory?FText::GetEmpty():MapLibraryNotice();})
+            .IsEnabled_Lambda([this,bStory](){return bStory||(Owner.IsValid()&&!HasPendingProfileEdits()&&!RustPreview&&!DisplayPreview.IsSet());})
+            .OnClicked_Lambda([this,bStory](){
+                if(bStory){
+                    OpenPlayView(EPlayView::Campaign);
+                    return FReply::Handled().SetUserFocus(SharedThis(this),EFocusCause::Navigation);
+                }
+                if(auto* P=Owner.Get();P&&!HasPendingProfileEdits()&&!RustPreview&&!DisplayPreview.IsSet()){
+                    MapLibraryError=FText::GetEmpty();
+                    if(!FCMapLibrary::Open(P->GetWorld()))
+                        MapLibraryError=FText::FromString(TEXT("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u0442\u043a\u0440\u044b\u0442\u044c 3D-\u043a\u0430\u0440\u0442\u0443. \u041f\u0440\u043e\u0432\u0435\u0440\u044c, \u0447\u0442\u043e \u043f\u0430\u043f\u043a\u0430 \u0438\u0433\u0440\u044b \u0440\u0430\u0441\u043f\u0430\u043a\u043e\u0432\u0430\u043d\u0430 \u0446\u0435\u043b\u0438\u043a\u043e\u043c."));
+                }
+                return FReply::Handled();
+            })
+            [
+                SNew(SOverlay).Clipping(EWidgetClipping::ClipToBounds).Visibility(EVisibility::HitTestInvisible)
+                +SOverlay::Slot()[Photo(bStory&&HQShots[3]?3:2)]
+                +SOverlay::Slot()
+                [SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).Padding(0)
+                    .BorderBackgroundColor(FLinearColor(.01f,.024f,.026f,.80f))]
+                +SOverlay::Slot().HAlign(HAlign_Left)[SNew(SBox).WidthOverride(4.f)
+                    [SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).Padding(0).BorderBackgroundColor(Signal)]]
+                +SOverlay::Slot().VAlign(VAlign_Center).Padding(15,9)
+                [SNew(SVerticalBox)
+                    +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[FlagLabel(Code,Signal)]
+                    +SVerticalBox::Slot().AutoHeight().Padding(0,4)
+                    [SNew(STextBlock).Text(Title).ColorAndOpacity(Pale).AutoWrapText(true)
+                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),21)).ShadowOffset(FVector2D(1,1))]
+                    +SVerticalBox::Slot().AutoHeight()
+                    [SNew(STextBlock).Text(Hint).ColorAndOpacity(Pale).AutoWrapText(true)
+                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"),12))]
+                    +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)
+                    [SNew(STextBlock).Text(OpenCaption).ColorAndOpacity(Signal)
+                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),11))]]
+                +SOverlay::Slot().VAlign(VAlign_Bottom)
+                [SNew(SBox).HeightOverride(3.f)[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).Padding(0)
+                    .BorderBackgroundColor_Lambda([this,Id,Signal](){
+                        return EntryButtons[Id]&&(EntryButtons[Id]->IsHovered()||EntryButtons[Id]->HasKeyboardFocus())?
+                            Signal:FLinearColor(.075f,.125f,.10f);
+                    })]]
+            ];
+    }
+
+    FOptionalSize HomeHeight(float Fraction,float Minimum,float Maximum) const
+    {
+        // Use the visible page's height, not the scroll content's desired size.
+        // On small displays the main vertical content can always scroll.
+        const float Height=Pages?float(Pages->GetCachedGeometry().GetLocalSize().Y):0.f;
+        return FOptionalSize(FMath::Clamp((Height>1.f?Height:720.f)*Fraction,Minimum,Maximum));
+    }
     TSharedRef<SWidget> BuildWelcome()
     {
         LoadHQShots();
-        return SNew(SVerticalBox).Tag(FName(TEXT("FCMainHeadquartersRoot")))
-        +SVerticalBox::Slot().FillHeight(1.7f).Padding(0,0,0,8)
-        [
-            SNew(SOverlay).Clipping(EWidgetClipping::ClipToBounds)
+        return SNew(SScrollBox).Tag(FName(TEXT("FCMainHeadquartersRoot")))
+        +SScrollBox::Slot()
+        [SNew(SVerticalBox)
+         +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)
+        [SNew(SBox).HeightOverride_Lambda([this](){return HomeHeight(.36f,158.f,390.f);})
+         [SNew(SOverlay).Clipping(EWidgetClipping::ClipToBounds)
             +SOverlay::Slot()[Photo(0)]
             +SOverlay::Slot().VAlign(VAlign_Top).HAlign(HAlign_Left).Padding(20,14)
             [FlagLabel(LOCTEXT("HQTheatre","КАМА   /   ОПЕРАЦИОННЫЙ РАЙОН  01"),Mint)]
@@ -783,20 +866,28 @@ private:
             ]
             +SOverlay::Slot().VAlign(VAlign_Top).HAlign(HAlign_Right).Padding(20,14)
             [FlagLabel(LOCTEXT("HQPhotoLegend","СНИМОК ИЗ ИГРЫ   /   ОБЩИЙ ПЛАН"),Pale)]
-        ]
+        ]]
+        +SVerticalBox::Slot().AutoHeight().Padding(1,4,0,5)
+        [SNew(STextBlock).Text(LOCTEXT("HQExplore","\u041c\u0418\u0420 \u0418\u0413\u0420\u042b   /   \u0418\u0421\u0422\u041e\u0420\u0418\u042f \u0418 \u041a\u0410\u0420\u0422\u042b")).ColorAndOpacity(Mint)
+            .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),12))]
+        +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,10)
+        [SNew(SBox).HeightOverride_Lambda([this](){return HomeHeight(.20f,132.f,207.f);})
+            [SNew(SHorizontalBox)
+                +SHorizontalBox::Slot().FillWidth(1).Padding(0,0,4,0)[EntryCard(0)]
+                +SHorizontalBox::Slot().FillWidth(1).Padding(4,0,0,0)[EntryCard(1)]]]
         +SVerticalBox::Slot().AutoHeight().Padding(1,0,0,5)
         [SNew(STextBlock).Text(LOCTEXT("HQSelect","НОВЫЙ МАТЧ")).ColorAndOpacity(Mint)
             .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),12))]
-        +SVerticalBox::Slot().FillHeight(1.f)
-        [
-            SNew(SHorizontalBox)
+        +SVerticalBox::Slot().AutoHeight()
+        [SNew(SBox).HeightOverride_Lambda([this](){return HomeHeight(.24f,128.f,245.f);})
+         [SNew(SHorizontalBox)
             +SHorizontalBox::Slot().FillWidth(1).Padding(0,0,4,0)
             [ModeCard(EPlayView::Solo,LOCTEXT("HQSoloCode2","01   /   ПРОТИВ ИИ"),LOCTEXT("HQSoloTitle","Одиночная игра"),
                 LOCTEXT("HQSoloDesc","Карта, колода и соперник под управлением ИИ."))]
             +SHorizontalBox::Slot().FillWidth(1).Padding(4,0,0,0)
             [ModeCard(EPlayView::Lan,LOCTEXT("HQLanCode2","02   /   LAN"),LOCTEXT("HQLanTitle","Сетевая игра"),
                 LOCTEXT("HQLanDesc","Создай лобби или подключись к другу по адресу."))]
-        ]
+        ]]
         +SVerticalBox::Slot().AutoHeight().Padding(0,8,0,0)
         [
             SNew(SButton).HAlign(HAlign_Fill).ContentPadding(FMargin(15,9)).ButtonColorAndOpacity(FLinearColor(.15f,.23f,.16f))
@@ -812,7 +903,7 @@ private:
                 +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                 [SNew(STextBlock).Text(LOCTEXT("HQWorkshopOpen","ОТКРЫТЬ  ›")).ColorAndOpacity(Mint)]
             ]
-        ];
+        ]];
     }
     TSharedRef<SWidget> BuildLanSetup()
     {
@@ -878,7 +969,12 @@ private:
             +SWidgetSwitcher::Slot()[BuildWelcome()]
             +SWidgetSwitcher::Slot()[BuildStart()]
             +SWidgetSwitcher::Slot()[BuildLanSetup()]
-            +SWidgetSwitcher::Slot()[BuildExitPage()]];
+            +SWidgetSwitcher::Slot()[BuildExitPage()]
+            +SWidgetSwitcher::Slot()[SAssignNew(CampaignGallery,SFCCampaignGallery)
+                .OnReturnHome_Lambda([this](){
+                    OpenPlayView(EPlayView::Home);
+                    if(EntryButtons[0])FSlateApplication::Get().SetKeyboardFocus(EntryButtons[0],EFocusCause::Navigation);
+                })]];
     }
 
     void RebindWorkshopAfterImport()
@@ -890,13 +986,21 @@ private:
     }
     TSharedRef<SWidget> BuildTabs()
     {
-        return SNew(SHorizontalBox)
-        +SHorizontalBox::Slot().FillWidth(1).Padding(2)[Tab(0,LOCTEXT("HQTabHome","ШТАБ"))]
-        +SHorizontalBox::Slot().FillWidth(1.45f).Padding(2)[Tab(1,LOCTEXT("HQTabArmory","АРСЕНАЛ И КОЛОДЫ"))]
-        +SHorizontalBox::Slot().FillWidth(1).Padding(2)[Tab(3,LOCTEXT("HQTabData","СПРАВОЧНИК"))]
-        +SHorizontalBox::Slot().FillWidth(1).Padding(2)[Tab(2,LOCTEXT("HQTabSettings","НАСТРОЙКИ"))]
-        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).ContentPadding(FMargin(12,5))
+        return SNew(SWrapBox).UseAllottedSize(true).HAlign(HAlign_Fill).InnerSlotPadding(FVector2D(3,3))
+        +SWrapBox::Slot()[Tab(0,LOCTEXT("HQTabHome","ШТАБ"))]
+        +SWrapBox::Slot()[Tab(1,LOCTEXT("HQTabArmory","АРСЕНАЛ И КОЛОДЫ"))]
+        +SWrapBox::Slot()[Tab(3,LOCTEXT("HQTabData","СПРАВОЧНИК"))]
+        +SWrapBox::Slot()[Tab(2,LOCTEXT("HQTabSettings","НАСТРОЙКИ"))]
+        +SWrapBox::Slot()[SNew(SButton).ContentPadding(FMargin(12,5))
             .Text(LOCTEXT("HQTabExit","ВЫХОД")).OnClicked_Lambda([this](){OpenPlayView(EPlayView::Exit);return FReply::Handled();})];
+    }
+    FText MapLibraryNotice() const
+    {
+        if(HasPendingProfileEdits()||RustPreview)
+            return FText::FromString(TEXT("\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0441\u043e\u0445\u0440\u0430\u043d\u0438 \u0438\u043b\u0438 \u043e\u0442\u043c\u0435\u043d\u0438 \u0447\u0435\u0440\u043d\u043e\u0432\u0438\u043a \u043a\u043e\u043b\u043e\u0434\u044b."));
+        if(DisplayPreview.IsSet())
+            return FText::FromString(TEXT("\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438 \u0438\u043b\u0438 \u043e\u0442\u043c\u0435\u043d\u0438 \u0440\u0435\u0436\u0438\u043c \u044d\u043a\u0440\u0430\u043d\u0430."));
+        return FText::FromString(TEXT("\u0411\u0438\u0431\u043b\u0438\u043e\u0442\u0435\u043a\u0430 \u0438\u0433\u0440\u043e\u0432\u044b\u0445 3D-\u043a\u0430\u0440\u0442"));
     }
     bool SwitchHQTab(int32 I)
     {
@@ -920,6 +1024,8 @@ private:
             CatalogPreview->EnsureLoaded();CatalogPreview->RefreshDeckGroup();
         }
         if(I==0)PlayView=EPlayView::Home;
+        MapLibraryError=FText::GetEmpty();
+        if(CampaignGallery)CampaignGallery->SetPageActive(false);
         Pages->SetActiveWidgetIndex(I);
         return true;
     }

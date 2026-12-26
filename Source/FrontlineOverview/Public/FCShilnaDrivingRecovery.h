@@ -8,6 +8,10 @@ inline double FootClearance(){return FCAuthoredMap::Scale();}
 inline constexpr double FormationSpacing=155.;
 inline double Spacing(){return FormationSpacing*FCAuthoredMap::Scale();}
 inline constexpr int MaxAttempts=3;
+// Proven free movement is six ordinary board-piece radii. Both maps keep
+// the same game rule even though their authored visual/physical scales differ.
+inline constexpr double ProgressDistance(FCAuthoredMap::Id M){return 6.*VehicleClearance*FCAuthoredMap::Scale(M);}
+inline double ProgressDistance(){return ProgressDistance(FCAuthoredMap::Active());}
 struct State {
     int Attempts=0;
     double Wait=0.,Distance=0.;
@@ -30,7 +34,7 @@ struct State {
     // A few tiny shuffles do not grant endless replanning; genuinely clear travel does.
     void Progress(double Moved){
         if(std::isfinite(Moved)&&Moved>0.)Distance+=Moved;
-        if(Distance>=24.)Reset();
+        if(Distance>=ProgressDistance())Reset();
     }
 };
 }

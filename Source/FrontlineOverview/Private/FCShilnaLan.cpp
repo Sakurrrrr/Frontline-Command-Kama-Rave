@@ -1,4 +1,7 @@
 #include "FCShilnaLan.h"
+#include "FCMatchLaunch.h"
+#include "FCBoardEnvironmentWorld.h"
+#include "FCBoardRoadLoader.h"
 #include "FCAuthoredMap.h"
 #include "FCShilnaLanRules.h"
 #include "FCVehicleWreckKnowledge.h"
@@ -105,14 +108,12 @@ TSharedRef<SWidget> MakeShilnaLanMenu(APlayerController* Owner,TFunction<FCMatch
         return SNew(SButton).Text(FText::FromString(TEXT("Создать лобби"))).OnClicked_Lambda([PC,ReadConfig,ReadDeck,Status](){
             if(!PC.IsValid()||!ReadConfig||!ReadDeck)return FReply::Handled();
             const auto C=ReadConfig(); const auto D=ReadDeck();
-            if(!FCMatch::Playable(C.Map)||!FCMatch::Valid(C)||!FCMatch::Matches(C,D)){*Status=TEXT("Проверьте карту, правила и выбранную колоду.");return FReply::Handled();}
+            const auto Launch=FCMatchLaunch::Prepare(C,D);
+            if(!Launch){*Status=TEXT("Проверьте карту, правила и выбранную колоду.");return FReply::Handled();}
             const FString Digest=FCReadCatalogFingerprint();const FString DeckOptions=FCWriteDeck(D);
             if(Digest.IsEmpty()||DeckOptions.IsEmpty()){*Status=TEXT("Каталог или колода повреждены. Нужна полная сборка игры.");return FReply::Handled();}
-            FString Opt=FString::Printf(TEXT("listen?game=/Script/FrontlineOverview.FCLanMode?FCRule=%d?FCMinutes=%d?FCLimit=%d?FCReserve=%d?FCSide=%d"),
-                int(C.Rule),C.Minutes,C.Limit,C.StartingReserve,int(C.Human))+FCLanHandshakeOptions(Digest)+DeckOptions;
-            const auto& W=FCMatch::Worlds[FCMatch::Index(C.Map)];
-            Opt+=FString(TEXT("?FCWorldId="))+UTF8_TO_TCHAR(std::string(W.Id).c_str());
-            const FString Package=UTF8_TO_TCHAR(std::string(W.Package).c_str());
+            FString Opt=FString(TEXT("listen?game=/Script/FrontlineOverview.FCLanMode?"))+UTF8_TO_TCHAR(Launch->Options.c_str())+FCLanHandshakeOptions(Digest)+DeckOptions;
+            const FString Package=UTF8_TO_TCHAR(std::string(Launch->Environment.Package).c_str());
             if(!FPackageName::DoesPackageExist(Package)){*Status=TEXT("Selected map is not installed");return FReply::Handled();}
             Status->Reset();
             UGameplayStatics::OpenLevel(PC.Get(),FName(*Package),true,Opt);
@@ -166,26 +167,37 @@ void AFCLanMode::InitGame(const FString& MapName,const FString& Options,FString&
     FCMatch::Config C;int Rule=-1,Side=-1;
     const auto MapField=UGameplayStatics::ParseOption(Options,TEXT("FCWorldId"));
     const auto W=FCMatch::WorldFromId(TCHAR_TO_UTF8(*MapField));
-    const auto Actual=GetWorld()?FCMatch::PlayableWorldFromPackage(TCHAR_TO_UTF8(*GetWorld()->GetOutermost()->GetName())):std::nullopt;
+    const auto* Env=FCBoardEnvironment::ForWorld(GetWorld());
+    const auto Actual=Env?FCMatch::PlayableWorldFromPackage(Env->Package):std::nullopt;
     if(!W||!Actual||*W!=*Actual||!FCMatch::Playable(*W)){
         ErrorMessage=TEXT("Invalid LAN map configuration");Session.Reset();return;
     }
     C.Map=*W;
     auto Read=[&](const TCHAR* Key,int& N){return FCReadInt(UGameplayStatics::ParseOption(Options,Key),N);};
+    if(UGameplayStatics::HasOption(Options,TEXT("FCMode"))){
+        const auto Parsed=FCMatchLaunch::ReadHostOptions(TCHAR_TO_UTF8(*Options),Env->Package);
+        if(!Parsed||!FCReadDeck(Options,HostDeck)||!FCMatch::Matches(*Parsed,HostDeck)){
+            ErrorMessage=TEXT("Invalid shared match configuration");Session.Reset();return;
+        }
+        C=*Parsed;
+    } else { // Compatibility for pre-refactor host travel/bookmarks (v6). No wire changes.
     if(!Read(TEXT("FCRule"),Rule)||!Read(TEXT("FCMinutes"),C.Minutes)||!Read(TEXT("FCLimit"),C.Limit)||
        !Read(TEXT("FCReserve"),C.StartingReserve)||!Read(TEXT("FCSide"),Side)||!FCReadDeck(Options,HostDeck)){
         ErrorMessage=TEXT("Invalid LAN match configuration");Session.Reset();return;
     }
     C.Human=static_cast<FCMatch::Side>(Side);C.Rule=static_cast<FCMatch::Mode>(Rule);
     C.DeckGroup=HostDeck.Group;C.DeckSlot=HostDeck.Slot;
-    if(!Session->configure(C,Cards,HQ)){
-        ErrorMessage=TEXT("LAN roster or rules unavailable");Session.Reset();
     }
+    if(!Session->configure(C,Cards,HQ)){
+        ErrorMessage=TEXT("LAN roster or rules unavailable");Session.Reset();return;
+    }
+    if(Env&&Env->Board==FCAuthoredMap::ForWorld(C.Map))FCBoardRoadLoader::Load(Env->Board);
 }
 bool AFCLanMode::BindBoardGeometry(){
     if(!Session||!GetWorld())return false;
     const FCAuthoredMap::Scoped MapScope(Session->options.Map);
-    const auto Actual=FCMatch::PlayableWorldFromPackage(TCHAR_TO_UTF8(*GetWorld()->GetOutermost()->GetName()));
+    const auto* Env=FCBoardEnvironment::ForWorld(GetWorld());
+    const auto Actual=Env?FCMatch::PlayableWorldFromPackage(Env->Package):std::nullopt;
     if(!Actual||*Actual!=Session->options.Map)return false;
     const AActor* Starts[2]{};
     if(!FCShilnaStartAnchors::Find(GetWorld(),Starts))return false;
@@ -355,7 +367,7 @@ void AFCLanController::ServerCommand_Implementation(int32 Op,const TArray<int32>
     const bool Moving=Op==ShilnaLan::Move||Op==March||Op==Reverse||Op==AttackMove;
     bool Accepted=false;
     std::vector<Point> Claimed;
-    const auto FreeSlot=[&](Point P){for(const auto Q:Claimed)if(Order::Length(Order::Sub(P,Q))<12.*FCAuthoredMap::Scale())return false;return true;};
+    const auto FreeSlot=[&](Point P){return FCShilnaFormationTravel::SlotFree(P,Claimed,FCAuthoredMap::Scale());};
     for(int I=0;I<Ids.Num();++I){
         auto* U=G.find(Ids[I]);
         const bool Ground=!U->card().bAir;

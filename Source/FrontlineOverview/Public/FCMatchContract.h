@@ -1,5 +1,6 @@
 #pragma once
 #include "FCMenuModel.h"
+#include "FCBoardEnvironment.h"
 #include <array>
 #include <optional>
 #include <string>
@@ -18,8 +19,8 @@ namespace FCMatch
         {"orchard_rise","/Game/Frontline/Maps/FullPort/OrchardRise"},
         {"kiln_fields","/Game/Frontline/Maps/FullPort/KilnFields"},
         {"port_village","/Game/Frontline/Maps/PortVillage"},
-        {"shilna","/Game/Frontline/Maps/FullPort/ShilnaMatchPlus"},
-        {"atnya","/Game/Frontline/Maps/FullPort/AtnyaMatch"}
+        {"shilna",FCBoardEnvironment::Shilna.Package},
+        {"atnya",FCBoardEnvironment::Atnya.Package}
     }};
     inline constexpr std::array<World,2> SelectableWorlds={World::Shilna,World::Atnya};
     inline constexpr bool Playable(World W){return W==World::Shilna||W==World::Atnya;}

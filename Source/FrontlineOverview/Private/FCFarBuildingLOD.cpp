@@ -10,6 +10,7 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
@@ -102,18 +103,20 @@ void Fill(const TSharedPtr<FCFarBuildWork,ESPMode::ThreadSafe>& Work,FCData& D,c
 bool UFCFarBuildingLOD::DoesSupportWorldType(EWorldType::Type T) const {return T==EWorldType::Game||T==EWorldType::PIE;}
 TStatId UFCFarBuildingLOD::GetStatId() const {RETURN_QUICK_DECLARE_CYCLE_STAT(UFCFarBuildingLOD,STATGROUP_Tickables);}
 void UFCFarBuildingLOD::OnWorldBeginPlay(UWorld& W) {
-    Super::OnWorldBeginPlay(W);const FString Name=W.GetMapName();
-    const bool At=Name.EndsWith(TEXT("AtnyaMatch"));if((!At&&!Name.EndsWith(TEXT("ShilnaMatchPlus")))||W.GetNetMode()==NM_DedicatedServer||IsRunningCommandlet())return;
+    Super::OnWorldBeginPlay(W);
+    const auto* Env=FCBoardEnvironment::ForWorld(&W);
+    if(!Env||W.GetNetMode()==NM_DedicatedServer||IsRunningCommandlet())return;
+    const bool At=Env->Board==FCBoardEnvironment::Id::Atnya;
     FCData D;if(!Unpack(At,D)){UE_LOG(LogTemp,Warning,TEXT("FC_BUILDING_LOD source payload invalid; originals retained"));return;}
     TMap<FName,int32> Groups;TMap<FName,UMaterialInterface*> Mats;
     for(int I=0;I<D.Groups.Num();++I)Groups.Add(FName(*(At?FString::Printf(TEXT("Frontline.Atnya.Group.%u"),uint32(D.Groups[I].Id)):FString::Printf(TEXT("Frontline.Shilna.Plus.Group.%04u"),uint32(D.Groups[I].Id)))),I);
-    const FName Art(At?TEXT("Frontline.Atnya.SourceArt"):TEXT("Frontline.Shilna.Plus.SourceArt"));
+    const FName Art(Env->SourceArtTag),TerrainMesh(Env->TerrainMesh);
     TArray<TWeakObjectPtr<UStaticMeshComponent>> Matches;Matches.SetNum(D.Groups.Num());TArray<uint8> V;V.Init(0,D.Groups.Num());bool HasTerrain=false;
     for(TActorIterator<AActor> It(&W);It;++It){
         AActor* A=*It;
         if(A->ActorHasTag(FName(TEXT("Frontline.Shilna.ScaledGround")))){
             if(auto* C=A->FindComponentByClass<UStaticMeshComponent>()){UStaticMesh* SM=C->GetStaticMesh();
-                if(SM && SM->GetFName()==FName(At?TEXT("SM_AT_02570"):TEXT("SM_SP_3066"))){TerrainTop=C->Bounds.Origin.Z+C->Bounds.BoxExtent.Z;HasTerrain=true;}}
+                if(SM && SM->GetFName()==TerrainMesh){TerrainTop=C->Bounds.Origin.Z+C->Bounds.BoxExtent.Z;HasTerrain=true;}}
         }
         if(!A->ActorHasTag(Art)||A->IsHidden())continue;
         for(FName T:A->Tags){const int32* Id=Groups.Find(T);if(!Id)continue;

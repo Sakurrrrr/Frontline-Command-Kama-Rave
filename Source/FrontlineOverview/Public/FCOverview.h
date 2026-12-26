@@ -31,6 +31,7 @@ public:
     UFUNCTION(BlueprintPure, Category="Frontline|Overview") FString GetInspection() const;
     UFUNCTION(BlueprintCallable, Category="Frontline|Overview") void ResetOverview();
     UFUNCTION(BlueprintPure, Category="Frontline|Overview") bool IsHelpVisible() const { return bShowHelp; }
+    void ToggleMatchHelp(){ bShowHelp=!bShowHelp; }
     bool IsShilnaSceneryView() const { return ShilnaSceneryFocus.IsSet(); }
 private:
     UPROPERTY() TObjectPtr<USpringArmComponent> Arm;

@@ -1,0 +1,9 @@
+FRONTLINE COMMAND: KAMA RAVE | CAMPAIGN ATLAS
+
+Fictional 2046-2047 campaign and stage drawings: sakur. Cartographic styling prepared for Frontline Command. The drawn areas depict the fictional campaign, not real territorial status.
+
+Base map: (c) OpenStreetMap contributors. Map data distributed under the Open Database License (ODbL). https://www.openstreetmap.org/copyright
+External outline: Natural Earth Admin 1 (public domain); Data:Russia/Tatarstan.map on Wikimedia Commons, CC0 1.0. https://commons.wikimedia.org/wiki/Data:Russia/Tatarstan.map
+Natural Earth: https://www.naturalearthdata.com/about/terms-of-use/
+
+Revision 2026-12-26 22:31: twelve fictional chapter overview plates, from eleven user-supplied chapter drawings; the winter interlude expressly reuses the last November map. Original author snapshots retained byte-for-byte as Site_01.png through Site_11.png. Location images from the existing UE5 game screenshots of Shilna and Atnya, resized/cropped for display only.

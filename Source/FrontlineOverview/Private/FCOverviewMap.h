@@ -11,7 +11,8 @@ inline Rect Layout(int width,int height,Extents Board=Standard) {
     if(width<900||height<400)return {};
     constexpr double w=168;
     const double h=w*Board.Y/Board.X;
-    return {width-w-16,height-h-16,w,h};
+    // Shared LAN-derived rail reserves the same space in every gameplay HUD.
+    return {width-w-16,height-h-70,w,h};
 }
 inline Rect ReserveHud(double Width,bool Inspected) {
     const double Panel=std::min(695.,Width-24.);

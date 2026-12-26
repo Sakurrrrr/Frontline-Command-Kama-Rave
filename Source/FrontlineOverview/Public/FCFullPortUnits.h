@@ -5,6 +5,7 @@
 #include "UObject/SoftObjectPtr.h"
 #include "FCFullPortOrders.h"
 #include "FCRustCosmeticMotion.h"
+#include "FCBoardTravelArt.h"
 #include "FCShilnaFootMotion.h"
 #include "FCShilnaVehicleMotion.h"
 #include "FCShilnaGroundVehiclePacing.h"
@@ -115,7 +116,9 @@ private:
     FCFullPortOrder::Queue Moves;
     FCShilnaDrivingRecovery::State DriveRecovery;
     FCFullPortOrder::Bounds DriveBounds; double DriveTrafficRetry=0.,DriveTrafficLook=0.,DriveTrafficFollow=0.,DriveConvoyWait=0.;
+    double DriveHeadingRadians=0.; // Game-state heading, independent of decorative model pose.
     FCRustCosmeticMotion::BlendState VisualMotion;
+    FCBoardTravelArt::SnapshotTrack ReplicaTravelArt; // Client-owned render sample only.
     FCShilnaFootMotion::Clock ShilnaFootClock;
     FCShilnaFootMotion::Rig ShilnaFootRig; // Empty outside the field's split-foot model.
     double DesiredVisualYaw=0.0, CosmeticTravelMeters=0.0, CosmeticClock=0.0;

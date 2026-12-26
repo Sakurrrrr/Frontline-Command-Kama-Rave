@@ -2,6 +2,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
@@ -59,8 +60,9 @@ void BuildDescription(FMeshDescription& D,int32 LOD,const FName Slot)
 }
 UStaticMeshComponent* Create(UWorld& W,UStaticMeshComponent& Terrain)
 {
-    if(W.GetNetMode()==NM_DedicatedServer || !W.GetMapName().EndsWith(TEXT("AtnyaMatch")) ||
-       !Terrain.GetStaticMesh() || Terrain.GetStaticMesh()->GetFName()!=FName(TEXT("SM_AT_02570")) ||
+    const auto* Env=FCBoardEnvironment::ForWorld(&W);
+    if(W.GetNetMode()==NM_DedicatedServer || !Env || Env->Board!=FCBoardEnvironment::Id::Atnya ||
+       !Terrain.GetStaticMesh() || Terrain.GetStaticMesh()->GetFName()!=FName(Env->TerrainMesh) ||
        !Terrain.GetComponentTransform().Equals(FTransform::Identity,.005) || !Terrain.GetOwner())return nullptr;
     auto* Soil=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Frontline/RevisionArt/EarthCut/M_SH_SoilCut.M_SH_SoilCut"));
     if(!Soil){UE_LOG(LogTemp,Warning,TEXT("FC_ATNYA_EARTHCUT missing cooked Shilna material"));return nullptr;}

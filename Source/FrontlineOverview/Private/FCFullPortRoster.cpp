@@ -1,4 +1,8 @@
 #include "FCFullPortUnits.h"
+#include "FCMatchMoveInput.h"
+#include "FCPlayerRoutePreview.h"
+#include "FCMatchHudPresentation.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "FCVehicleWreckArt.h"
 #include "FCShilnaStartAnchors.h"
 #include "FCShilnaWater.h"
@@ -616,6 +620,8 @@ int32 UFCFullPortRosterComponent::IssueSideMove(EFCFullPortSide Side,const TArra
     if(!FCFullPortOrder::Fits(ToPoint(Target),MoveArea)||!GetOwner()||!GetOwner()->HasAuthority())return 0;
     const auto* Game=Cast<AFCOverviewGameMode>(GetOwner());
     if(Game&&!Game->AllowsSoloBoardOrders())return 0;
+    const auto* Env=FCBoardEnvironment::ForWorld(GetWorld());
+    const FCAuthoredMap::Scoped Board(Env?Env->Board:FCAuthoredMap::Active());
     const bool bWetCenter=Game&&Game->UsesReadableShilnaUnits()&&!Game->IsShilnaRev2()&&
         !FCShilnaWater::OnDryLand(ToPoint(Target));
     TSet<AFCFullPortUnit*> Requested;
@@ -647,8 +653,7 @@ int32 UFCFullPortRosterComponent::IssueSideMove(EFCFullPortSide Side,const TArra
     const auto Center=ToPoint(Target);
     std::vector<FCFullPortOrder::Point> Claimed;
     const auto FreeSlot=[&](FCFullPortOrder::Point P){
-        for(const auto& Q:Claimed)if(FCFullPortOrder::Length(FCFullPortOrder::Sub(P,Q))<12.)return false;
-        return true;
+        return FCShilnaFormationTravel::SlotFree(P,Claimed,FCAuthoredMap::Scale());
     };
     for(int32 I=0;I<Valid.Num();++I)
     {
@@ -825,9 +830,11 @@ EFCFullPortInput UFCFullPortRosterComponent::HandleLocalInput(APlayerController*
         // Plain RMB on a current visible hostile is an explicit attack; modifiers keep their established move behavior.
         const bool bAttackClick=!Ctrl&&!Shift&&!Alt&&HandleShilnaAttackClick(PC,Mouse);
         FVector2D P;
-        if(!bAttackClick&&(Shift||!TryBoardAtCursor(PC,Mouse))){
-            const bool Housed=!Shift&&!Alt&&bShilnaHomesActive&&OrderHome(PickHome(PC,Mouse,true));
-            if(!Housed&&CursorToGround(PC,Mouse,P))IssueSelectedMove(P,Shift,Alt);
+        const auto Movement=FCMatchMoveInput::Resolve(Ctrl,Alt,Shift);
+        const bool bModifiedMove=Movement.FastMarch||Movement.Append;
+        if(!bAttackClick&&(bModifiedMove||!TryBoardAtCursor(PC,Mouse))){
+            const bool Housed=!bModifiedMove&&bShilnaHomesActive&&OrderHome(PickHome(PC,Mouse,true));
+            if(!Housed&&CursorToGround(PC,Mouse,P))IssueSelectedMove(P,Movement.FastMarch,Movement.Append);
         }
     }
     if(bSoloKeyEvents)
@@ -900,7 +907,7 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
             const auto Ground=Unit->GetActorLocation();
             bool bHavePrevious=PC->ProjectWorldLocationToScreen(FVector(Ground.X,Ground.Y,PlaneZ+3.+Unit->GetShilnaGroundVisualOffset()),Previous,false);
             const auto& Queue=Unit->GetMoveQueue();
-            for(std::size_t I=0;I<FMath::Min<std::size_t>(Queue.Count,FCFullPortOrder::Queue::Capacity);++I)
+            FCPlayerRoutePreview::Visit(Queue,[&](std::size_t I,bool bConnect,bool bShowDestination,bool bFirstDestination)
             {
                 const auto& Waypoint=Queue.Items[I];
                 FVector2D Next=FVector2D::ZeroVector;
@@ -910,14 +917,14 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
                 const bool bFast=Waypoint.Travel==FCFullPortOrder::Pace::March;
                 const FLinearColor Line=Unit->IsMovementBlocked()&&I==0?FLinearColor(1.f,.42f,.34f,.78f):
                     bFast?FLinearColor(.97f,.81f,.46f,.70f):FLinearColor(.38f,.94f,.74f,.58f);
-                if(bHavePrevious&&bVisible)
+                if(bConnect&&bHavePrevious&&bVisible)
                 {
                     FCOverviewMap::Point A{Previous.X,Previous.Y},B{Next.X,Next.Y};
                     if(FCSoloLabelLayout::ClipOrderLine(W,H,A,B))HUD->DrawLine(A.x,A.y,B.x,B.y,Line,I==0?1.5f:1.f);
                 }
-                if(bVisible&&FCOverviewMap::Contains({6.,6.,W-12.,H-12.},Next.X,Next.Y))
+                if(bShowDestination&&bVisible&&FCOverviewMap::Contains({6.,6.,W-12.,H-12.},Next.X,Next.Y))
                 {
-                    const float R=I==0?4.f:2.5f;
+                    const float R=bFirstDestination?4.f:2.5f;
                     HUD->DrawLine(Next.X-R,Next.Y,Next.X,Next.Y-R,Line,1.f);
                     HUD->DrawLine(Next.X,Next.Y-R,Next.X+R,Next.Y,Line,1.f);
                     HUD->DrawLine(Next.X+R,Next.Y,Next.X,Next.Y+R,Line,1.f);
@@ -925,7 +932,7 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
                 }
                 if(bVisible)Previous=Next;
                 bHavePrevious=bVisible;
-            }
+            });
         }
     TArray<FCOverviewMap::Rect,TInlineAllocator<20>> LabelRects;
     int32 LabelsDrawn=0;
@@ -945,7 +952,8 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
             HUD->GetTextSize(Overview->GetSoloMapMarkerCaption(I),TW,TH,nullptr,.80f);
             if(const auto Box=FCSoloLabelLayout::MarkerCaption(W,H,Pt.X,Pt.Y,TW,TH))LabelRects.Add(*Box);
         }
-        const auto Mini=FCOverviewMap::Layout(W,H,bBoardPlates?FCOverviewMap::Compact:FCOverviewMap::Standard);
+        const auto* Env=FCBoardEnvironment::ForWorld(PC->GetWorld());
+        const auto Mini=FCOverviewMap::Layout(W,H,Env?FCOverviewMap::Extents{Env->X,Env->Y}:FCOverviewMap::Standard);
         LabelRects.Add(Mini);
         LabelRects.Add(FCOverviewMap::CameraButton(Mini,true));
         LabelRects.Add(FCOverviewMap::CameraButton(Mini,false));
@@ -1030,7 +1038,7 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
         const FString Summary=FString::Printf(TEXT("Движение: %d    Ожидают: %d    Препятствие: %d"),Moving,Stopped,Blocked);
         HUD->DrawText(Summary,FLinearColor::White,Left+10.f,40.f,nullptr,.75f);
     }
-    else HUD->DrawText(TEXT("ЛКМ / рамка: выбор   ПКМ: ход   Shift: марш"),FLinearColor::White,Left+10.f,40.f,nullptr,.82f);
+    else HUD->DrawText(FCMatchHudPresentation::MoveHelp(),FLinearColor::White,Left+10.f,40.f,nullptr,.82f);
     HUD->DrawText(TEXT("X: стоп    G: строй    Ctrl+F1–F5: группы"),FLinearColor::White,Left+10.f,58.f,nullptr,.82f);
     if(bPlateLive)
     {

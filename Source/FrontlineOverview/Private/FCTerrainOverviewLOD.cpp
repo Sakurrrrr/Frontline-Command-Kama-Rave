@@ -7,6 +7,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
@@ -18,8 +19,7 @@ bool UFCTerrainOverviewLOD::DoesSupportWorldType(EWorldType::Type T) const { ret
 void UFCTerrainOverviewLOD::OnWorldBeginPlay(UWorld& W)
 {
     Super::OnWorldBeginPlay(W);
-    const FString Map=W.GetMapName();
-    bTargetWorld=W.GetNetMode()!=NM_DedicatedServer && (Map.EndsWith(TEXT("AtnyaMatch")) || Map.EndsWith(TEXT("ShilnaMatchPlus")));
+    bTargetWorld=W.GetNetMode()!=NM_DedicatedServer && FCBoardEnvironment::ForWorld(&W)!=nullptr;
 }
 TStatId UFCTerrainOverviewLOD::GetStatId() const { RETURN_QUICK_DECLARE_CYCLE_STAT(UFCTerrainOverviewLOD,STATGROUP_Tickables); }
 void UFCTerrainOverviewLOD::Tick(float DeltaSeconds)
@@ -34,15 +34,17 @@ void UFCTerrainOverviewLOD::Tick(float DeltaSeconds)
     if(!Terrain.IsValid())
     {
         NextPollSeconds=T+1.;
+        const auto* Env=FCBoardEnvironment::ForWorld(W);if(!Env)return;
+        const FName TerrainMesh(Env->TerrainMesh);
         for(TActorIterator<AStaticMeshActor> It(W);It;++It)
         {
             auto* C=It->GetStaticMeshComponent();
             if(!C || !It->ActorHasTag(FName(TEXT("Frontline.Shilna.ScaledGround"))) || !C->GetStaticMesh()) continue;
             const auto Name=C->GetStaticMesh()->GetFName();
-            if(Name!=FName(TEXT("SM_AT_02570")) && Name!=FName(TEXT("SM_SP_3066"))) continue;
+            if(Name!=TerrainMesh)continue;
             if(C->GetStaticMesh()->GetNumLODs()<2) { bTargetWorld=false; return; }
             Terrain=C; bFoundTerrain=false;
-            if(Name==FName(TEXT("SM_AT_02570")))EarthCut=FCAtnyaEarthCut::Create(*W,*C);
+            if(Env->Board==FCBoardEnvironment::Id::Atnya)EarthCut=FCAtnyaEarthCut::Create(*W,*C);
             break;
         }
     }

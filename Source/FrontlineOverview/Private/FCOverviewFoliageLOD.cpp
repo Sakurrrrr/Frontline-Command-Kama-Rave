@@ -11,6 +11,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/World.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
@@ -42,16 +43,15 @@ void UFCOverviewFoliageLOD::OnWorldBeginPlay(UWorld& W)
     Super::OnWorldBeginPlay(W);
     if(W.GetNetMode()==NM_DedicatedServer) return;
     const FString Map=W.GetOutermost()->GetName();
-    if(!Map.StartsWith(TEXT("/Game/Frontline/Maps/FullPort/")))return;
-    bAtnya=Map.EndsWith(TEXT("AtnyaMatch"));
-    if(!bAtnya&&!Map.EndsWith(TEXT("ShilnaMatchPlus")))return;
+    const auto* Env=FCBoardEnvironment::ForWorld(&W);if(!Env)return;
+    bAtnya=Env->Board==FCBoardEnvironment::Id::Atnya;
     const FPart* Spec=bAtnya?Atnya:Shilna;
     const int32 Count=bAtnya?UE_ARRAY_COUNT(Atnya):UE_ARRAY_COUNT(Shilna);
     TMap<FName,int32> TagIndices;
     for(int32 I=0;I<Count;++I)TagIndices.Add(FName(Spec[I].Tag),I);
     Originals.SetNum(Count);
-    const FName Source(bAtnya?TEXT("Frontline.Atnya.SourceArt"):TEXT("Frontline.Shilna.Plus.SourceArt"));
-    const FName TerrainMesh(bAtnya?TEXT("SM_AT_02570"):TEXT("SM_SP_3066"));
+    const FName Source(Env->SourceArtTag);
+    const FName TerrainMesh(Env->TerrainMesh);
     const FName TerrainTag(TEXT("Frontline.Shilna.ScaledGround"));
     int32 Found=0;
     for(TActorIterator<AActor> It(&W);It;++It)

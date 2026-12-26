@@ -1,5 +1,6 @@
 #include "FCShilnaStaticShadowCache.h"
 #include "Engine/World.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "HAL/IConsoleManager.h"
 #include "UObject/Package.h"
 #include "FCRevisionPerfABBA.inl"
@@ -17,10 +18,8 @@ constexpr auto Layer=ECVF_SetByScalability; // UE 5.9: array priority with indep
 const FName ShilnaShadowTag(TEXT("Frontline.Shilna.PerformanceShadows"));
 IConsoleVariable* FindStockShilnaShadowMap(UWorld& W)
 {
-    const FString Map=W.GetPackage()->GetName();
     if(W.WorldType!=EWorldType::Game||W.GetNetMode()==NM_DedicatedServer||
-       (Map!=TEXT("/Game/Frontline/Maps/FullPort/ShilnaMatchPlus")&&
-        Map!=TEXT("/Game/Frontline/Maps/FullPort/AtnyaMatch"))||
+       !FCBoardEnvironment::ForWorld(&W)||
        RHIGetInterfaceType()!=ERHIInterfaceType::D3D12||GMaxRHIFeatureLevel!=ERHIFeatureLevel::SM6||
        !FCShilnaShadowProfile::WantsPerformance())return nullptr;
     // Historic offscreen QA owns its renderer state. The explicit two-map

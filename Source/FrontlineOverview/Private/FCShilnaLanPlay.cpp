@@ -1,6 +1,10 @@
 #include "FCShilnaLan.h"
+#include "FCMatchHudPresentation.h"
+#include "FCMatchMoveInput.h"
+#include "FCBoardEnvironmentWorld.h"
 #include "FCAuthoredMap.h"
 #include "FCAtnyaLabels.h"
+#include "FCBoardPlaceCaptions.h"
 #include "FCAtnyaMarkerGround.h"
 #include <limits>
 #include "FCVehicleWreckArt.h"
@@ -69,8 +73,9 @@ void AFCLanController::BeginPlay(){
     SetInputMode(Mode);
 }
 std::optional<FCMatch::World> AFCLanController::VerifiedMap() const {
-    if(!GetWorld())return std::nullopt;
-    const auto W=FCMatch::PlayableWorldFromPackage(TCHAR_TO_UTF8(*GetWorld()->GetOutermost()->GetName()));
+    const auto* Env=FCBoardEnvironment::ForWorld(GetWorld());
+    if(!Env)return std::nullopt;
+    const auto W=FCMatch::PlayableWorldFromPackage(Env->Package);
     return W&&FCMatch::Index(*W)==BoardView.MapId?W:std::nullopt;
 }
 void AFCLanController::CalcCamera(float DeltaTime,FMinimalViewInfo& OutResult){
@@ -211,10 +216,31 @@ void AFCLanController::PlayerTick(float DeltaTime){
     }
     if(!V.Running&&!V.Deployment)bLanShop=false;
     if((V.Running||V.Deployment)&&(Press(EKeys::V)||Press(EKeys::B)||(Click&&In(ShopButton(W,H))))){
-        bLanShop=!bLanShop;bLanHelp=false;Dragging=false;bLanMapDrag=false;return;
+        bLanShop=!bLanShop;bLanHelp=false;Dragging=false;bLanMapDrag=false;bLanOrbitHeld=false;return;
     }
     if(Press(EKeys::K)||(Click&&In(HelpButton(W,H)))){bLanHelp=!bLanHelp;bLanShop=false;Dragging=false;bLanMapDrag=false;return;}
+    const double Aspect=double(W)/H;
+    const auto Ext=ShilnaLan::MapExtent();
+    const double Fit=FCView::AuthoredBoardFit(Ext.X,Ext.Y,Aspect);
+    const double MaxZoom=FMath::Max(FCView::SoloMaxZoom,Fit*1.12);
+    auto StepBoardCamera=[&](bool PointerCamera){
+        const bool Orbit=PointerCamera&&Down(EKeys::MiddleMouseButton);float MX=0,MY=0;if(Orbit&&bLanOrbitHeld)GetInputMouseDelta(MX,MY);bLanOrbitHeld=Orbit;
+        bool OverCommandBar=false;if(V.Running&&Selected.Num())for(int I=0;I<4;++I)OverCommandBar|=In(FCShilnaLanHudLayout::Command(W,I));
+        FCView::Pose Pose;Pose.x=Center.X;Pose.y=Center.Y;Pose.yaw=Heading;Pose.tilt=LanTilt;Pose.distance=Zoom;Pose.target=LanZoomTarget;
+        const int Wheel=int(Press(EKeys::MouseScrollUp))-int(Press(EKeys::MouseScrollDown));
+        if(PointerCamera&&Wheel!=0&&Cursor&&!Orbit&&!bLanMapDrag&&Mouse.Y>=40&&Mouse.Y<H-53&&!In(Mini)&&!OverCommandBar&&CameraPick==FCOverviewMap::CameraPick::None){
+            FVector O,D,P=FVector::ZeroVector;const bool Found=PointUnderCursor(*this,O,D,P);
+            Pose.SoloWheel(Wheel,Found,P.X,P.Y,Ext.X,Ext.Y,MaxZoom,FCView::AuthoredMinZoom);
+        }
+        const double PanForward=int(Down(EKeys::W)||Down(EKeys::Up))-int(Down(EKeys::S)||Down(EKeys::Down));
+        const double R=int(Down(EKeys::D)||Down(EKeys::Right))-int((!Ctrl&&Down(EKeys::A))||Down(EKeys::Left));
+        Pose.Step(DeltaTime,PanForward,R,int(Down(EKeys::E))-int(Down(EKeys::Q)),int(Down(EKeys::PageUp)||Down(EKeys::R))-int(Down(EKeys::PageDown)||Down(EKeys::F)),
+            int(Press(EKeys::Equals))-int(Press(EKeys::Hyphen)),MX,MY,FCView::RustPanMultiplier(Shift),MaxZoom,FCView::AuthoredMinZoom);
+        Center=FVector(FMath::Clamp(Pose.x,-Ext.X,Ext.X),FMath::Clamp(Pose.y,-Ext.Y,Ext.Y),0.);Zoom=Pose.distance;LanZoomTarget=Pose.target;LanTilt=Pose.tilt;Heading=Pose.yaw;
+        return Orbit;
+    };
     if(bLanShop){
+        StepBoardCamera(Cursor&&!In(ShopRect));
         const auto Shelf=Cards(V,LanShopCategory);const int PgCount=FMath::Max(1,FMath::DivideAndRoundUp(Shelf.Num(),PerPage));
         LanShopPage=FMath::Clamp(LanShopPage,0,PgCount-1);
         if(Click){
@@ -264,26 +290,9 @@ void AFCLanController::PlayerTick(float DeltaTime){
     const bool Warp=FCOverviewMap::UpdateDrag(Mini,Click,Down(EKeys::LeftMouseButton),Cursor,Mouse.X,Mouse.Y,bLanMapDrag,WorldX,WorldY,ShilnaLan::MapExtent());
     if(Warp){Center.X=WorldX;Center.Y=WorldY;Dragging=false;return;}
     if(In(Mini)&&(Click||Press(EKeys::RightMouseButton)))return;
-    const double Aspect=double(W)/H,Tan=FMath::Tan(FMath::DegreesToRadians(FCView::BoardFov*.5)),Ang=FMath::DegreesToRadians(FCView::SoloBoardTilt);
-    const auto Ext=ShilnaLan::MapExtent();
-    const double Fit=(FMath::Max(Ext.X/(Tan*FMath::Min(1.,Aspect/(16./9.))),Ext.Y*FMath::Sin(Ang)*FMath::Max(Aspect,16./9.)/Tan)+Ext.Y*FMath::Cos(Ang))*1.12;
-    const double MaxZoom=FMath::Max(FCView::SoloMaxZoom,Fit*1.12);
     if(Press(EKeys::Tab)||(Click&&CameraPick==FCOverviewMap::CameraPick::Overview)){Center=FVector::ZeroVector;Heading=-90.;LanTilt=FCView::SoloBoardTilt;Zoom=LanZoomTarget=Fit;Dragging=false;return;}
     if(CameraPick!=FCOverviewMap::CameraPick::None&&(Click||Press(EKeys::RightMouseButton))){Dragging=false;return;}
-    const bool Orbit=Down(EKeys::MiddleMouseButton);float MX=0,MY=0;if(Orbit&&bLanOrbitHeld)GetInputMouseDelta(MX,MY);bLanOrbitHeld=Orbit;
-    bool OverCommandBar=false;if(V.Running&&Selected.Num())for(int I=0;I<4;++I)OverCommandBar|=In(FCShilnaLanHudLayout::Command(W,I));
-    FCView::Pose Pose;Pose.x=Center.X;Pose.y=Center.Y;Pose.yaw=Heading;Pose.tilt=LanTilt;Pose.distance=Zoom;Pose.target=LanZoomTarget;
-    const int Wheel=int(Press(EKeys::MouseScrollUp))-int(Press(EKeys::MouseScrollDown));
-    if(Wheel!=0&&Cursor&&!Orbit&&!bLanMapDrag&&Mouse.Y>=40&&Mouse.Y<H-53&&!In(Mini)&&!OverCommandBar&&CameraPick==FCOverviewMap::CameraPick::None){
-        FVector O,D,P=FVector::ZeroVector;const bool Found=PointUnderCursor(*this,O,D,P);
-        Pose.SoloWheel(Wheel,Found,P.X,P.Y,Ext.X,Ext.Y,MaxZoom,80.);
-    }
-    const double PanForward=int(Down(EKeys::W)||Down(EKeys::Up))-int(Down(EKeys::S)||Down(EKeys::Down));
-    const double R=int(Down(EKeys::D)||Down(EKeys::Right))-int((!Ctrl&&Down(EKeys::A))||Down(EKeys::Left));
-    Pose.Step(DeltaTime,PanForward,R,int(Down(EKeys::E))-int(Down(EKeys::Q)),int(Down(EKeys::PageUp)||Down(EKeys::R))-int(Down(EKeys::PageDown)||Down(EKeys::F)),
-        int(Press(EKeys::Equals))-int(Press(EKeys::Hyphen)),MX,MY,FCView::RustPanMultiplier(Shift),MaxZoom,80.);
-    Center=FVector(FMath::Clamp(Pose.x,-Ext.X,Ext.X),FMath::Clamp(Pose.y,-Ext.Y,Ext.Y),0.);Zoom=Pose.distance;LanZoomTarget=Pose.target;LanTilt=Pose.tilt;Heading=Pose.yaw;
-    if(Orbit){Dragging=false;return;}
+    if(StepBoardCamera(true)){Dragging=false;return;}
     const FKey GroupKeys[]={EKeys::F1,EKeys::F2,EKeys::F3,EKeys::F4,EKeys::F5};
     for(int I=0;I<5;I++)if(Press(GroupKeys[I])&&!Alt){if(Ctrl)Squads[I]=Selected;else Selected=Squads[I];}
     if(Ctrl&&Press(EKeys::A)){Selected.Reset();for(auto& P:V.Pieces)if(P.Seat==V.Seat&&!P.Carrier)Selected.Add(P.Id);}
@@ -371,7 +380,7 @@ void AFCLanController::PlayerTick(float DeltaTime){
     if(!Shift&&!Alt&&!Ctrl&&FCLanUI::HasInfantry(*this)){
         const int Home=FCLanUI::UnderHouse(Origin,Ray,Goal);if(Home>=0){auto& F=FCShilnaHome::At(Home);Send(ShilnaLan::Enter,0,{F.X,F.Y});return;}
     }
-    Send((Ctrl||Alt)?March:Down(EKeys::R)?Reverse:Down(EKeys::F)?AttackMove:ShilnaLan::Move,Formation,{Goal.X,Goal.Y});
+    Send(FCMatchMoveInput::Resolve(Ctrl,Alt,Shift).FastMarch?March:Down(EKeys::R)?Reverse:Down(EKeys::F)?AttackMove:ShilnaLan::Move,Formation,{Goal.X,Goal.Y});
 
 }
 
@@ -403,7 +412,7 @@ void AFCLanHUD::DrawHUD(){
         const TCHAR* Label=!V.Result?TEXT("Выйти из матча?"):V.Result==4?TEXT("Матч прерван"):V.Result==3?TEXT("Ничья"):
             V.Result==(V.Seat&1)+1?TEXT("Победа"):TEXT("Поражение");
         Text(Label,C-220,Y-108,Gold,1.8f);
-        Text(FString::Printf(TEXT("Шильна   /   А  %d    :    %d  Б"),V.Amber,V.Teal),C-220,Y-73,White,1.25f);
+        Text(FString::Printf(TEXT("%s   /   А  %d    :    %d  Б"),FCMatchHudPresentation::MapName(static_cast<FCMatch::World>(V.MapId)),V.Amber,V.Teal),C-220,Y-73,White,1.25f);
         if(!V.Result)Text(V.Running?TEXT("Esc — отмена. Выход прервёт бой для всех."):TEXT("Esc — отмена. Enter — выйти из лобби."),C-220,Y+5,White);
         const bool ShowReplay=V.Result&&V.bCanReplay;
         if(V.Result){
@@ -466,7 +475,8 @@ void AFCLanHUD::DrawHUD(){
     }
     const FCShilnaHUDProjection MarkerProjection(*PC,true);
     const bool bAtnyaMarkers=*Active==FCMatch::World::Atnya;
-    FCAtnyaLabels::Draw(*this,*PC,MarkerProjection,PC->Zoom,W,H,390.,PC->bLanHelp,false);
+    if(bAtnyaMarkers)FCAtnyaLabels::Draw(*this,*PC,MarkerProjection,PC->Zoom,W,H,390.,PC->bLanHelp,false);
+    else FCBoardPlaceCaptions::DrawShilna(*this,*PC,MarkerProjection,PC->Zoom,W,H,390.,PC->bLanHelp);
     namespace Areas=ShilnaLan::Area;
     if(!V.Deployment)for(int I=0;I<Areas::MapCount();++I){
         auto& A=Areas::MapAreas()[I];int Side=V.Zones.IsValidIndex(I)?V.Zones[I]:0;
@@ -570,32 +580,22 @@ void AFCLanHUD::DrawHUD(){
         Chip(FCOverviewMap::CameraButton(Mini,true),TEXT("База [Home]"));Chip(FCOverviewMap::CameraButton(Mini,false),TEXT("Обзор [Tab]"));
         auto A=XY(PC->Center.X,PC->Center.Y);DrawLine(A.x-5,A.y,A.x+5,A.y,Gold);DrawLine(A.x,A.y-5,A.x,A.y+5,Gold);
     }
-    DrawRect(Ink,0,0,W,40);
-    Text(V.Deployment?TEXT("РАССТАНОВКА"):TEXT("ШИЛЬНА  /  LAN"),13,10,Gold,1.12f);
-    if(W>520)Text(FString::Printf(TEXT("%s   •   %02d:%02d   •   А %d : %d Б"),Rule,V.Remaining/60,V.Remaining%60,V.Amber,V.Teal),180,11,White);
-    Text(FString::Printf(TEXT("РЕЗЕРВ   %d"),V.Credits),FMath::Max(12,W-143),10,Gold,1.1f);
-    DrawRect(Ink,0,H-53,W,53);
-    const auto SB=ShopButton(W,H),HB=HelpButton(W,H);
-    Chip(SB,TEXT("Резерв [V/B]"),PC->bLanShop);Chip(HB,TEXT("[K] ?"),PC->bLanHelp);
+    FCMatchHudPresentation::DrawHeader(*this,W,{static_cast<FCMatch::World>(V.MapId),!!V.Deployment,!!V.Destruction,V.Remaining,V.Amber,V.Teal,V.Credits});
     const auto* First=FirstSelected(*PC);
-    if(W>680){
-        const FString S=V.Deployment?TEXT("Ctrl + ЛКМ: поставить в своей зоне"):
-            First?FString::Printf(TEXT("%s    %d/%d HP   •   Выбрано: %d"),*CardName(First->CardId),int(First->Health),int(FCCombatCatalog::Find(First->CardId)?FCCombatCatalog::Find(First->CardId)->MaxHP:0),PC->Selected.Num()):
-            TEXT("ЛКМ: выбрать   •   ПКМ: приказ   •   H: скрыть подписи");
-        Label({HB.x+HB.w+10.,double(H)-47.,double(W)-HB.x-HB.w-(V.Deployment?241.:21.),34.},S,White);
-    }
-    if(V.Deployment){
-        const bool Go=V.Seat==V.HostSeat&&ShilnaLan::CanLaunch(V.Connected,V.Ready);
-        Chip(ReadyButton(W,H),Go?TEXT("Начать бой [Enter]"):(V.Ready&(1<<V.Seat))?TEXT("Снять готовность"):TEXT("Готов [Enter]"),Go);
-    }
+    const FString Hint=V.Deployment?TEXT("Ctrl + ЛКМ: поставить в своей зоне"):
+        First?FString::Printf(TEXT("%s    %d/%d HP   •   Выбрано: %d"),*CardName(First->CardId),int(First->Health),int(FCCombatCatalog::Find(First->CardId)?FCCombatCatalog::Find(First->CardId)->MaxHP:0),PC->Selected.Num()):
+        FCMatchHudPresentation::MoveHelp();
+    const bool Go=V.Deployment&&V.Seat==V.HostSeat&&ShilnaLan::CanLaunch(V.Connected,V.Ready);
+    const FString Action=!V.Deployment?TEXT(""):Go?TEXT("Начать бой [Enter]"):(V.Ready&(1<<V.Seat))?TEXT("Снять готовность"):TEXT("Готов [Enter]");
+    FCMatchHudPresentation::DrawRail(*this,W,H,PC->bLanShop,PC->bLanHelp,true,Hint,Action,Go);
     if(V.Running&&First&&!PC->bLanShop&&!PC->bLanHelp){
         const bool CanUnload=V.Pieces.ContainsByPredicate([&](const FFCLanPiece& U){return PC->Selected.Contains(U.Id)&&(U.Home>=0||FCInfantryTransportCatalog::IsCarrierLocal(U.Kind));});
         Chip(Command(W,0),TEXT("Стоп [X]"));Chip(Command(W,1),First->Flags&4?TEXT("Огонь: выкл [J]"):TEXT("Огонь: вкл [J]"),(First->Flags&4)==0);
         Chip(Command(W,2),TEXT("Высадить [U]"),false,CanUnload);Chip(Command(W,3),FString::Printf(TEXT("Строй %d [G]"),PC->Formation+1));
     }
     if(PC->bLanHelp){
-        const R Panel={8.,48.,FMath::Min(double(W)-16.,560.),246.};Fill(Panel,Ink);
-        const TCHAR* Lines[]={TEXT("УПРАВЛЕНИЕ"),TEXT("ЛКМ / рамка — выбор. Shift добавляет к выделению."),TEXT("ПКМ — приказ, посадка или гарнизон. Shift — очередь."),TEXT("G — сменить строй. X — стоп. U — высадка / выйти из дома."),
+        const R Panel={8.,48.,FMath::Min(double(W)-16.,560.),269.};Fill(Panel,Ink);
+        const TCHAR* Lines[]={TEXT("УПРАВЛЕНИЕ"),TEXT("ЛКМ / рамка — выбор. Shift добавляет к выделению."),TEXT("ПКМ — приказ, посадка или гарнизон."),FCMatchHudPresentation::MoveHelp(),TEXT("G — сменить строй. X — стоп. U — высадка / выйти из дома."),
             TEXT("Ctrl + F1–F5 — сохранить группу; F1–F5 — выбрать."),TEXT("H — скрыть подписи. J — разрешить / запретить огонь."),TEXT("Alt + F1–F3 — действие. V/B — резерв, 1–6 — быстрый вызов."),
             TEXT("Ctrl + ЛКМ до старта — расстановка. K / Esc — закрыть."),TEXT("C — выбранные, Home — база, Tab — вся карта."),TEXT("СКМ — вращение, колесо — зум к курсору. WASD / стрелки — сдвиг.")};
         for(int I=0;I<UE_ARRAY_COUNT(Lines);++I)Label({Panel.x+5,Panel.y+6+I*23.,Panel.w-10,23.},Lines[I],I?White:Gold);

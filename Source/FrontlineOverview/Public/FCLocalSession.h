@@ -5,6 +5,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "UObject/SoftObjectPath.h"
+#include "FCReserveCameraInput.h"
 #include "FCLocalSession.generated.h"
 
 class SWidget;
@@ -57,6 +58,7 @@ public:
     bool ReplaySoloMatch();
     void CloseSoloShop(bool bRestoreInput=true);
     bool WantsSoloFps() const { return bShowSoloFps; }
+    bool ReadSoloShopCamera(FCReserveCamera::Frame& Out);
     bool AllowsSoloBoardCamera() const { return !Overlay.IsValid()&&!ShopOverlay.IsValid()&&!bFinished; }
     bool WantsReducedSoloArt() const { return bSoloDetailLow; }
     int32 GetPreferredShopTab() const { return PreferredShopTab; }
