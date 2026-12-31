@@ -1,4 +1,5 @@
 #include "FCFullPortUnits.h"
+#include "FCMeadow.h"
 #include "FCBoardWaypointReceipt.h"
 #include "FCBoardPieceTurn.h"
 #include "FCShilnaWater.h"
@@ -103,7 +104,7 @@ AFCFullPortUnit::AFCFullPortUnit()
 }
 FVector AFCFullPortUnit::GetSelectionAnchor() const
 {
-    if(bShilnaTerrainPresentation)
+    if(bShilnaTerrainPresentation||FlightRole!=INDEX_NONE)
     {
         // Anchor both picking and the HUD to the visible lead model, not an unscaled height.
         if(Model && Model->GetStaticMesh() && Model->IsVisible())
@@ -197,7 +198,20 @@ void AFCFullPortUnit::Configure(int32 InId,EFCFullPortSide InSide,EFCFullPortRol
 }
 bool AFCFullPortUnit::ApplyRustUnitAppearance(int32 Group,int32 LocalCard)
 {
-    return GetWorld()&&GetNetMode()==NM_Standalone&&BindRustVisualRig(Group,LocalCard);
+    if(!GetWorld()||GetNetMode()!=NM_Standalone||!BindRustVisualRig(Group,LocalCard))return false;
+    // The movement root is an XY board token. Lift the complete rig, including the rotor,
+    // outside the miniature pivot scale. Replicas use an elevated root instead.
+    const auto* Card=FCCombatCatalog::Find(FCCombatCatalog::StableCardId(Group,LocalCard));
+    FlightRole=Card&&Card->bAir?Card->Role:INDEX_NONE;
+    FlightCircle.Reset();FlightBank=0.;
+    const double FloorCorrection=bShilnaTerrainPresentation?
+        -(GetActorLocation().Z-ShilnaPresentationPlaneZ)*(1.-ModelScalePivot->GetRelativeScale3D().Z):0.;
+    ModelScalePivot->SetRelativeLocation(FVector(0.,0.,FloorCorrection+FCFlight::Clearance(FlightRole)));
+    if(FlightRole!=INDEX_NONE){
+        SetActorTickEnabled(true);
+        UE_LOG(LogTemp,Verbose,TEXT("FC_FLIGHT_BOUND id=%d role=%d clearance=%.1f"),UnitId,FlightRole,FCFlight::Clearance(FlightRole));
+    }
+    return true;
 }
 bool AFCFullPortUnit::BindRustVisualRig(int32 Group,int32 LocalCard)
 {
@@ -217,6 +231,9 @@ bool AFCFullPortUnit::BindRustVisualRig(int32 Group,int32 LocalCard)
         UE_LOG(LogTemp,Warning,TEXT("FRONTLINE_MODEL_MISSING group=%d local=%d slot=%d path=%s"),Group,LocalCard,Slot,*Path);
         return false;
     }
+    const auto* MotionCard=FCCombatCatalog::Find(FCCombatCatalog::StableCardId(Group,LocalCard));
+    MotionClass=MotionCard?MotionCard->Role:INDEX_NONE;
+    UnitMotion={};
     LocalCard=FCExpanded::Art(LocalCard); // rig only, gameplay keeps its own ID
     const FBox Bounds=Mesh->GetBoundingBox();
     const auto Extent=Bounds.GetSize();
@@ -255,14 +272,17 @@ bool AFCFullPortUnit::BindRustVisualRig(int32 Group,int32 LocalCard)
     Art->SetRelativeLocation(FVector::ZeroVector);
     SplitVisualOffset=Model->GetRelativeLocation();
     SplitVisualScale=Scale;
-    bShilnaFieldVehicle=bField&&(CosmeticGroundCard!=INDEX_NONE||LocalCard==48||FCRustDecorativeWheels::Find(Group,LocalCard));
+    MotionSize=Largest*Scale;
+    bShilnaFieldVehicle=(MotionClass>=0&&MotionClass<6&&MotionClass!=1)||(CosmeticGroundCard!=INDEX_NONE||LocalCard==48||FCRustDecorativeWheels::Find(Group,LocalCard));
     if(bShilnaFieldVehicle)
         ShilnaDriveLength=Extent.Y*StockScale*ModelScalePivot->GetComponentScale().Z;
     if(bCosmeticFootArt)ApplyNativeFootParts(Group,LocalCard,Bounds);
     else if(!ApplyNativeRotorParts(Group,LocalCard,Bounds)
         &&(!bShilnaFieldVehicle||bBuiltin||!bRemeshed||!ApplyShilnaVehicleParts(Slot,Bounds)))
         ApplyNativeDecorativeWheels(Group,LocalCard,Bounds);
-    if(bShilnaFieldVehicle)AdvanceVisualFacing(0.f,false);
+    if(bShilnaFieldVehicle&&DecorativeWheels.IsEmpty()&&ShilnaDriveWheels.IsEmpty()&&(!bRemeshed||bBuiltin))
+        CascadeSlot=Slot+(bRemeshed?2000:bBuiltin?1000:0);
+    AdvanceVisualFacing(0.f,false);
     if(bCosmeticFootArt)BuildSquadArt(FCSoloSquadArt::Count(Group,LocalCard),Mesh,Bounds);
     if(bField)
     {
@@ -290,16 +310,30 @@ FTransform AFCFullPortUnit::GetDeploymentMeshTransform(const UStaticMeshComponen
             return UnshrunkDeploymentBody.GetValue()*Parent->GetComponentTransform();
     return Component.GetComponentTransform();
 }
+namespace {
+bool RollingBackward(const FCBoardTravelArt::SnapshotTrack& Track,double Heading)
+{
+    if(!Track.Initialized)return false;
+    const double X=Track.To.X-Track.From.X,Y=Track.To.Y-Track.From.Y;
+    return X*std::cos(Heading)+Y*std::sin(Heading)<-1.e-5;
+}
+}
 #include "FCShilnaVehicleParts.inl"
 
 void AFCFullPortUnit::ResetSplitVisualParts()
 {
     UnshrunkDeploymentBody.Reset();
+    if(RotorArt){
+        for(int32 I=RotorArt->GetNumChildrenComponents()-1;I>=0;--I)
+            if(auto* C=RotorArt->GetChildComponent(I);C&&C->ComponentHasTag(TEXT("Frontline.CounterRotor")))
+                C->DestroyComponent();
+    }
     ResetShilnaVehicleArt();
+    NextTrail=CosmeticClock;TrailDistance=CosmeticTravelMeters;
     bRustFootPartsLoaded=false;
     ShilnaFootRig={};ShilnaFootClock.Reset(CosmeticTravelMeters*100.);
     bRustRotorPartsLoaded=false;
-    RotorPhaseRadians=0.0;
+    RotorPhaseRadians=0.0;RotorHub=FVector::ZeroVector;
     ClearSquadArt();
     for(UStaticMeshComponent* Wheel:DecorativeWheels)if(IsValid(Wheel))Wheel->DestroyComponent();
     DecorativeWheels.Reset();
@@ -346,10 +380,9 @@ bool AFCFullPortUnit::ApplyNativeFootParts(int32 Group,int32 Local,const FBox& F
         Part->SetVisibility(true);
     }
     bRustFootPartsLoaded=true;
-    if(bShilnaTerrainPresentation && IsFieldWorld(GetWorld()))
     {
         const FBox L=Left->GetBoundingBox(),R=Right->GetBoundingBox();
-        const auto Support=[](const FBox& B){return FCShilnaFootMotion::Foot{B.Min.X,B.Max.X,B.Min.Z};};
+        const auto Support=[](const FBox& B){return FCShilnaFootMotion::Foot{B.Min.Y,B.Max.Y,B.Min.Z};};
         const double H=FullBounds.GetSize().Z;
         ShilnaFootRig={.5*(L.Max.Z+R.Max.Z),H,H*SplitVisualScale*ModelScalePivot->GetComponentScale().Z,Support(L),Support(R)};
         ShilnaFootClock.Reset(CosmeticTravelMeters*100.);
@@ -378,11 +411,16 @@ bool AFCFullPortUnit::ApplyNativeRotorParts(int32 Group,int32 Local,const FBox& 
     Union+=Rotor->GetBoundingBox();
     if(!Union.IsValid||FVector::DistSquared(Union.Min,FullBounds.Min)>1.f||
        FVector::DistSquared(Union.Max,FullBounds.Max)>1.f)return false;
+    ShilnaFarChassis=Model->GetStaticMesh().Get();
+    CascadeSlot=Field?4068:3000+Parts->PackedSlot;
     Model->SetStaticMesh(AirBody);
     RotorArt->SetStaticMesh(Rotor);
     RotorArt->SetRelativeLocation(SplitVisualOffset);
     RotorArt->SetRelativeScale3D(FVector(SplitVisualScale));
     RotorArt->SetVisibility(true);
+    // Interim authored components rotate at the mast, never the bounding centre of a partial disc.
+    RotorHub=FVector::ZeroVector;
+    RotorPhaseRadians=FMath::Fmod(FMath::Abs(double(UnitId))*2.39996323,2.*UE_PI);
     bRustRotorPartsLoaded=true;
     SetActorTickEnabled(true);
     return true;
@@ -434,9 +472,10 @@ bool AFCFullPortUnit::ApplyNativeDecorativeWheels(int32 Group,int32 Local,const 
 void AFCFullPortUnit::ApplyDecorativeDetailFromView(double Distance,bool bReduced)
 {
     SetSquadDetail(Distance,bReduced);
+    TryCascadeArt(Distance,bReduced);
     ApplyShilnaVehicleDetail(Distance,bReduced);
     if(!DecorativeCombinedMesh||!DecorativeBodyMesh||DecorativeWheels.IsEmpty())return;
-    const double Radius=DecorativeCombinedMesh->GetBounds().SphereRadius*SplitVisualScale;
+    const double Radius=DecorativeCombinedMesh->GetBounds().SphereRadius*SplitVisualScale*ModelScalePivot->GetComponentScale().Z;
     const bool Detail=FCRustCosmeticMotion::KeepDetailedWheelArt(Radius,Distance,bDetailedWheels,bReduced);
     if(Detail==bDetailedWheels)return;
     bDetailedWheels=Detail;
@@ -447,7 +486,10 @@ void AFCFullPortUnit::ApplyDecorativeDetailFromView(double Distance,bool bReduce
 void AFCFullPortUnit::AdvanceDecorativeWheels()
 {
     if(DecorativeWheels.IsEmpty()||DecorativeWheelRadiusCm<=0.)return;
-    if(!bDetailedWheels)return;
+    if(!bDetailedWheels){
+        FieldWheelLastTravelCm=CosmeticTravelMeters*100.;
+        return;
+    }
     FVector Axis=FVector::ZeroVector; Axis[DecorativeWheelAxis]=1.;
     if(bWorldScaledShilnaWheels)
     {
@@ -464,7 +506,7 @@ void AFCFullPortUnit::AdvanceDecorativeWheels()
             FVector A=FVector::ZeroVector,B=FVector::ZeroVector;A[U]=E[U];B[V]=E[V];
             const FTransform& World=Part->GetComponentTransform();
             const double R=FCShilnaWheelMotion::Radius(Vec(World.TransformVector(Axis)),Vec(World.TransformVector(A)),Vec(World.TransformVector(B)));
-            const double Turn=FCShilnaWheelMotion::Spin(Distance,R,DecorativeWheelSpin);
+            const double Turn=FCShilnaWheelMotion::Spin(Distance,R,RollingBackward(ReplicaTravelArt,DesiredVisualYaw)?-DecorativeWheelSpin:DecorativeWheelSpin);
             if(Turn!=0.)Part->SetRelativeRotation((Part->GetRelativeRotation().Quaternion()*FQuat(Axis,Turn)).GetNormalized());
         }
         return;
@@ -474,8 +516,40 @@ void AFCFullPortUnit::AdvanceDecorativeWheels()
     for(UStaticMeshComponent* Part:DecorativeWheels)if(IsValid(Part))Part->SetRelativeRotation(PaintRotation);
 }
 
+// A static repair yard built around the army's actual workshop, never a capture token.
+void AFCFullPortUnit::ConfigureFieldDepot()
+{
+    if(bFieldDepot)return;
+    bFieldDepot=true;
+    const double K=bShilnaTerrainPresentation?FCAuthoredMap::Scale():4.;
+    const double Ground=bShilnaTerrainPresentation?ShilnaPresentationPlaneZ-GetActorLocation().Z:-ModelBaseBelowRoot;
+    auto layer=[&](FLinearColor Shade){
+        auto* P=FCMeadow::Batch(*this,Shade,false);
+        if(P){P->SetupAttachment(TerrainPresentation);P->SetRelativeLocation(FVector(0,0,Ground));P->RegisterComponent();}
+        return P;
+    };
+    auto* Walls=layer({.24f,.235f,.16f});
+    auto* CanvasRoof=layer({.105f,.165f,.072f});
+    auto* Cases=layer({.43f,.265f,.11f});
+    auto* Stripe=layer({.84f,.77f,.54f});
+    auto box=[K](UInstancedStaticMeshComponent* P,double X,double Y,double Z,double A,double B,double C){
+        if(P)P->AddInstance(FTransform(FQuat::Identity,FVector(X,Y,Z)*K,FVector(A,B,C)*(.01*K)));
+    };
+    for(int S:{-1,1}){
+        box(Walls,0,S*24,2.1,61,2.4,4.2);
+        box(Walls,-29,S*12,2.1,2.5,23,4.2);
+        box(Walls,29,S*18,2.1,2.5,11,4.2);
+        for(int I=0;I<5;++I)box(Cases,-20+I*8,-16,3.,7.,6.,6.);
+    }
+    box(CanvasRoof,-6,15,5,34,13,10);
+    box(Walls,-6,15,10.3,36,14,.9);
+    box(Stripe,-6,15,10.95,10,2,.6);box(Stripe,-6,15,10.95,2,10,.6);
+    for(int I=0;I<2;++I)box(Cases,17,13+I*6,2.,7.,5.,4.);
+}
+
 bool AFCFullPortUnit::IssueMove(FVector2D Target,FCFullPortOrder::Pace Pace,bool bAppend,FCFullPortOrder::Bounds Bounds,const FCFullPortOrder::Point* FormationCenter,const std::function<bool(FCFullPortOrder::Point)>& Free)
 {
+    if(bFieldDepot)return false;
     FCAuthoredMap::Scoped MapScope(GetWorld()&&GetWorld()->GetMapName().EndsWith(TEXT("AtnyaMatch"))?FCAuthoredMap::Id::Atnya:FCAuthoredMap::Id::Shilna);
     if(const auto* Game=Cast<AFCOverviewGameMode>(GetOwner());Game&&!Game->AllowsSoloBoardOrders())return false;
     if(bShilnaTerrainPresentation && ShilnaPlusGroundOrders(this)){
@@ -493,9 +567,22 @@ bool AFCFullPortUnit::IssueMove(FVector2D Target,FCFullPortOrder::Pace Pace,bool
         if(!G->IssueRoute(Moves,{At.X,At.Y},ToPoint(Target),Pace,bAppend,Bounds))return false;
     }else if(!FCFullPortOrder::Issue(Moves,ToPoint(Target),Pace,bAppend,Bounds))return false;
     if(!bIssuingBoardCombatApproach)CancelBoardCombatFocus(false);
+    FlightCircle.Reset();
     bBlocked=false;DriveBounds=Bounds;DriveRecovery.Reset();DriveConvoyWait=DriveTrafficRetry=DriveTrafficLook=DriveTrafficFollow=0.;
     SetActorTickEnabled(true);
     return true;
+}
+void AFCFullPortUnit::PlayUnitAction(bool bService,bool bHasAim,double YawRadians)
+{
+    if(IsHidden()||bFieldDepot)return;
+    UnitMotion.Action(bService,bHasAim,YawRadians);
+    if(GetNetMode()==NM_Standalone&&Cast<AFCOverviewGameMode>(GetOwner()))SetActorTickEnabled(true);
+}
+void AFCFullPortUnit::PlayUnitHit()
+{
+    if(IsHidden()||bFieldDepot)return;
+    UnitMotion.Impact();
+    if(GetNetMode()==NM_Standalone&&Cast<AFCOverviewGameMode>(GetOwner()))SetActorTickEnabled(true);
 }
 void AFCFullPortUnit::Halt()
 {
@@ -505,7 +592,7 @@ void AFCFullPortUnit::Halt()
 bool AFCFullPortUnit::HasVisualSettle() const
 {
     const double Delta=DesiredVisualYaw-VisualMotion.YawRadians;
-    return VisualMotion.Weight>.005 || FMath::Abs(FMath::Atan2(FMath::Sin(Delta),FMath::Cos(Delta)))>.001
+    return UnitMotion.Active()||VisualMotion.Weight>.005 || FMath::Abs(FMath::Atan2(FMath::Sin(Delta),FMath::Cos(Delta)))>.001
         || (bShilnaFieldVehicle&&(ShilnaDrive.Active()||ShilnaSwivel.Active));
 }
 void AFCFullPortUnit::AdvanceVisualFacing(float Dt,bool bMoving,bool bPaceVehicle)
@@ -513,8 +600,20 @@ void AFCFullPortUnit::AdvanceVisualFacing(float Dt,bool bMoving,bool bPaceVehicl
     const double Frame=FMath::Clamp(static_cast<double>(Dt),0.0,.125);
     CosmeticClock+=Frame;
     if(ShilnaFootRig.Valid())ShilnaFootClock.Step(CosmeticTravelMeters*100.,ShilnaFootRig.WorldHeight,Frame,bMoving);
+    const double PreviousYaw=VisualMotion.YawRadians;
     VisualMotion.Step(DesiredVisualYaw,bMoving,Frame);
+    if(FlightRole==FCFlight::Jet&&Frame>1.e-6){
+        const double DeltaYaw=VisualMotion.YawRadians-PreviousYaw;
+        const double Wanted=bMoving?FMath::Clamp(-.53*FMath::Atan2(FMath::Sin(DeltaYaw),FMath::Cos(DeltaYaw))/Frame,-.43,.43):0.;
+        FlightBank+=(Wanted-FlightBank)*(1.-FMath::Exp(-5.*Frame));
+    }
     if(bPaceVehicle)VisualMotion.YawRadians=DriveHeadingRadians; // Already rate-limited by the simulation.
+    const double TurnSpeed=Frame>1.e-6?FCUnitMotion::Wrap(VisualMotion.YawRadians-PreviousYaw)/Frame:0.;
+    UnitMotion.Advance(Frame,bMoving,VisualMotion.YawRadians,TurnSpeed);
+    auto MotionPose=MotionClass>=0&&!bFieldDepot?UnitMotion.Body(MotionClass,CosmeticClock,UnitId):FCUnitMotion::Pose{};
+    // A rigid, single-piece gun can only turn with its hull. Never twist moving wheels sideways.
+    if((MotionClass==2||MotionClass==3)&&!ShilnaSwivelArt&&ShilnaDriveWheels.IsEmpty()&&DecorativeWheels.IsEmpty())
+        MotionPose.Yaw=UnitMotion.AimOffset*.67*(1.-UnitMotion.Throttle);
     const bool bSettled=!bMoving&&!HasVisualSettle();
     if(bSettled)VisualMotion={DesiredVisualYaw,0.0};
     // Separate native foot pieces breathe at rest; fallback meshes settle without an idle loop.
@@ -525,27 +624,36 @@ void AFCFullPortUnit::AdvanceVisualFacing(float Dt,bool bMoving,bool bPaceVehicl
         Visual=FCRustCosmeticMotion::FootTorso(CosmeticTravelMeters,CosmeticClock,VisualMotion.Weight,UnitId%8);
     if(bShilnaFieldVehicle)
     {
-        const auto P=ShilnaDrive.Step(CosmeticTravelMeters*100.,VisualMotion.YawRadians,Frame,ShilnaDriveLength,bMoving);
-        const FQuat Chassis(FRotator(FMath::RadiansToDegrees(P.Pitch),FMath::RadiansToDegrees(VisualMotion.YawRadians),FMath::RadiansToDegrees(P.Roll)));
+        const double PaintHeading=VisualMotion.YawRadians+MotionPose.Yaw;
+        auto P=ShilnaDrive.Step(CosmeticTravelMeters*100.,PaintHeading,Frame,ShilnaDriveLength,bMoving);
+        if(RollingBackward(ReplicaTravelArt,DesiredVisualYaw)){P.Travel=-P.Travel;P.Steering=-P.Steering;}
+        const FQuat Chassis(FRotator(FMath::RadiansToDegrees(P.Pitch+MotionPose.Pitch),FMath::RadiansToDegrees(PaintHeading),FMath::RadiansToDegrees(P.Roll+MotionPose.Roll)));
         // Source parity glTF faces +Z; Unreal Interchange maps that to native +Y.
         Art->SetWorldRotation((Chassis*FQuat(FVector::UpVector,-UE_PI*.5)).GetNormalized());
-        Art->SetRelativeLocation(FVector(0,0,P.LiftCm));
+        const FVector Setback=Chassis.RotateVector(FVector(-MotionPose.Back*MotionSize,0.,0.));
+        Art->SetRelativeLocation(Setback+FVector(0,0,P.LiftCm/FMath::Max(ModelScalePivot->GetComponentScale().Z,1.e-6)+MotionSize*MotionPose.Lift));
         AdvanceShilnaVehicleWheels(P);
         AdvanceShilnaSwivel(Frame);
     }
     else if(bRustFootPartsLoaded)
     {
-        Art->SetWorldRotation(FRotator(0,FMath::RadiansToDegrees(VisualMotion.YawRadians),0));
+        Art->SetWorldRotation(FRotator(0,FMath::RadiansToDegrees(VisualMotion.YawRadians)-90.,0));
         Art->SetRelativeLocation(FVector::ZeroVector);
         const bool FieldGait=ShilnaFootRig.Valid();
         const auto P=FieldGait?FCShilnaFootMotion::Sample(ShilnaFootClock,ShilnaFootRig,CosmeticClock,VisualMotion.Weight,UnitId%8):FCShilnaFootMotion::Pose{};
-        Model->SetRelativeLocation(SplitVisualOffset+FVector(0,0,FieldGait?SplitVisualScale*P.Z:100.0*Visual.LiftMeters));
-        Model->SetRelativeRotation(FRotator(FMath::RadiansToDegrees(FieldGait?P.Pitch:Visual.PitchRadians),0,FMath::RadiansToDegrees(FieldGait?P.Roll:Visual.RollRadians)));
+
         const auto Swing=FieldGait?FCRustCosmeticMotion::StridePose{}:FCRustCosmeticMotion::FootStride(CosmeticTravelMeters,VisualMotion.Weight,UnitId%8);
         const FVector Hip=SplitVisualOffset+FVector(0,0,(FieldGait?ShilnaFootRig.HipZ:100.0*3.18*.26)*SplitVisualScale);
+        // Rotate the upper body about the hip. Feet stay on the stride trajectory.
+        const auto Upper=UnitMotion.Soldier(UnitId%8,VisualMotion.Weight);
+        const FRotator Brace(FMath::RadiansToDegrees(Upper.Roll),FMath::RadiansToDegrees(Upper.Yaw),-FMath::RadiansToDegrees(Upper.Pitch));
+        const FRotator Gait(FMath::RadiansToDegrees(FieldGait?P.Roll:Visual.RollRadians),0,-FMath::RadiansToDegrees(FieldGait?P.Pitch:Visual.PitchRadians));
+        Model->SetRelativeLocation(Hip+(Brace.Quaternion()*Gait.Quaternion()).RotateVector(SplitVisualOffset-Hip)+FVector(0.,-MotionSize*Upper.Back,
+            MotionSize*Upper.Lift+(FieldGait?SplitVisualScale*P.Z:100.0*Visual.LiftMeters)));
+        Model->SetRelativeRotation(Brace.Quaternion()*Gait.Quaternion());
         const auto PoseLeg=[&](UStaticMeshComponent* Part,double Sign,const FCShilnaFootMotion::LegPose& Leg)
         {
-            const FRotator Rotation(FMath::RadiansToDegrees(FieldGait?Leg.Angle:Swing.AngleRadians*Sign),0,0);
+            const FQuat Rotation(FVector::ForwardVector,FieldGait?Leg.Angle:Swing.AngleRadians*Sign);
             const double Height=SplitVisualScale*(FieldGait?Leg.Z:100.0*FMath::Max(0.0,Swing.LiftFactor*Sign));
             Part->SetRelativeLocation(Hip+Rotation.RotateVector(SplitVisualOffset-Hip)+FVector(0,0,Height));
             Part->SetRelativeRotation(Rotation);
@@ -555,16 +663,28 @@ void AFCFullPortUnit::AdvanceVisualFacing(float Dt,bool bMoving,bool bPaceVehicl
     }
     else
     {
-        Art->SetWorldRotation(FRotator(FMath::RadiansToDegrees(Visual.PitchRadians),
-            FMath::RadiansToDegrees(VisualMotion.YawRadians),FMath::RadiansToDegrees(Visual.RollRadians)));
+        const auto Body=bCosmeticFootArt?UnitMotion.Soldier(UnitId%8,VisualMotion.Weight):MotionPose;
+        const FRotator Attitude(FMath::RadiansToDegrees(Visual.PitchRadians+Body.Pitch),
+            FMath::RadiansToDegrees(VisualMotion.YawRadians+Body.Yaw),FMath::RadiansToDegrees(Visual.RollRadians+FlightBank+Body.Roll));
+        const FQuat NativeAxis=RustVisualPath.IsEmpty()?FQuat::Identity:FQuat(FVector::UpVector,-UE_PI*.5);
+        Art->SetWorldRotation((Attitude.Quaternion()*NativeAxis).GetNormalized());
         const double Float=FCRustCosmeticMotion::DisplayFloat(CosmeticClock,SplitVisualScale,CosmeticFloatKind);
-        Art->SetRelativeLocation(FVector(0,0,100.0*(Visual.LiftMeters+Float)));
+        Art->SetRelativeLocation(FVector(0,0,100.0*(Visual.LiftMeters+Float)+MotionSize*Body.Lift)-Attitude.Vector()*(MotionSize*Body.Back));
     }
     if(bRustRotorPartsLoaded)
     {
         constexpr double TwoPi=6.283185307179586;
-        RotorPhaseRadians=FMath::Fmod(RotorPhaseRadians+19.0*Frame,TwoPi);
-        RotorArt->SetRelativeRotation(FRotator(0,-FMath::RadiansToDegrees(RotorPhaseRadians),0));
+        const double Rate=FCUnitMotion::RotorRate(UnitId,UnitMotion.Throttle,UnitMotion.Surge);
+        RotorPhaseRadians=FMath::Fmod(RotorPhaseRadians+Rate*Frame,TwoPi);
+        const FQuat Spin(FVector::UpVector,-RotorPhaseRadians);
+        // Legacy slot 164 separated the landing gear instead of blades. Keep it rigid until the replacement is ready.
+        if(bCascadeReady){
+            RotorArt->SetRelativeLocationAndRotation(SplitVisualOffset+RotorHub,Spin);
+            if(RotorArt->GetNumChildrenComponents()>0)
+                if(auto* C=RotorArt->GetChildComponent(0);C&&C->ComponentHasTag(TEXT("Frontline.CounterRotor")))
+                    C->SetRelativeRotation(FQuat(FVector::UpVector,2.*RotorPhaseRadians));
+        }else if(!RustVisualPath.Contains(TEXT("_164."))&&CascadeSlot!=3164)
+            RotorArt->SetRelativeRotation(Spin);
     }
     if(CosmeticSquadCount>0)UpdateSquadPose(Frame);
     AdvanceDecorativeWheels();
@@ -611,6 +731,21 @@ void AFCFullPortUnit::AdvanceUnitStep(float Dt)
 }
 void AFCFullPortUnit::AdvanceUnitSlice(float Dt,bool bPaceVehicle)
 {
+    if(FlightRole==FCFlight::Jet&&!Moves.Count&&!bBlocked&&GetBoardCardId()>=0){
+        const auto* Match=Cast<AFCOverviewGameMode>(GetOwner());
+        if(Match&&Match->AllowsSoloBoardOrders()&&(!BoardHealth.Exists()||BoardHealth.Active())){
+            const FVector At=GetActorLocation();
+            FCFullPortOrder::Point Pos{At.X,At.Y};
+            const double Cruise=FCShilnaBoardPace::Cruise(GetBoardCardGroup(),GetBoardCardId());
+            if(FlightCircle.Step(FlightRole,UnitId,false,DriveBounds,FMath::Min(double(Dt),.125),Cruise,Pos,DesiredVisualYaw)){
+                SetActorLocation(FVector(Pos.X,Pos.Y,At.Z),false);
+                RefreshShilnaPresentation();
+                CosmeticTravelMeters+=FVector2D(Pos.X-At.X,Pos.Y-At.Y).Size()*.01;
+                AdvanceVisualFacing(Dt,true,false);
+                return;
+            }
+        }
+    }
     if(!Moves.Count||bBlocked)
     {
         ShilnaGroundVehicleRamp.Reset();
@@ -649,7 +784,7 @@ void AFCFullPortUnit::AdvanceUnitSlice(float Dt,bool bPaceVehicle)
     // Scope the new board balance to the miniature offline match; online play owns its own timing.
     const auto* PaceRules=Cast<AFCOverviewGameMode>(GetOwner());
     const bool bUseBoardPace=PaceRules && PaceRules->UsesShilnaSourceCover() && GetNetMode()==NM_Standalone && HasAuthority();
-    double BaseSpeed=bUseBoardPace?FCShilnaBoardPace::Cruise(GetBoardCardGroup(),GetBoardCardId()):FCShilnaBoardPace::LegacyCruise;
+    double BaseSpeed=(bUseBoardPace||FlightRole==FCFlight::Jet)?FCShilnaBoardPace::Cruise(GetBoardCardGroup(),GetBoardCardId()):FCShilnaBoardPace::LegacyCruise;
     if(bPaceVehicle&&Seconds>0.)
     {
         const double WantedYaw=FCBoardPieceTurn::Aim(Candidate,Old.X,Old.Y,DriveHeadingRadians,false);
@@ -703,7 +838,8 @@ void AFCFullPortUnit::AdvanceUnitSlice(float Dt,bool bPaceVehicle)
         }
     }
     FHitResult Hit;
-    SetActorLocation(Next,true,&Hit);
+    // Aerial orders must not sweep the board-height collision sphere into houses.
+    SetActorLocation(Next,FlightRole==INDEX_NONE,&Hit);
     const FVector Actual=GetActorLocation();
     const FVector Step=Actual-Old;
     const double TravelCm=Step.Size2D();

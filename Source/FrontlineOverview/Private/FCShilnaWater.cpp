@@ -399,7 +399,7 @@ static void KeepRight(FCFullPortOrder::Queue& Q,std::size_t First,Point From,FCF
 // A player's destination, an active traffic manoeuvre and the current steering
 // target are never substituted. Prefer deleting shallow bends on ordinary moves.
 // A shortcut is legal only after a full footprint sweep, including all houses.
-static bool JoinLeg(FCFullPortOrder::Queue& Prefix,const FCFullPortOrder::Queue& Leg,double R){
+static bool JoinLeg(FCFullPortOrder::Queue& Prefix,const FCFullPortOrder::Queue& Leg,double R,std::size_t Protected=0){
     using namespace FCFullPortOrder;
     if(!Leg.Count||Leg.Count>Queue::RoutedCapacity||Prefix.Count>Queue::RoutedCapacity)return false;
     const auto Total=Prefix.Count+Leg.Count;
@@ -424,6 +424,15 @@ static bool JoinLeg(FCFullPortOrder::Queue& Prefix,const FCFullPortOrder::Queue&
         const auto A=Bends[I-1].W.Pos,D=Sub(Bends[I].W.Pos,A);
         const double L=Length(D);
         if(L>=10.*R&&WaterChannel(A,Scale(D,1./L),L,R))Locked[I-1]=Locked[I]=true;
+    }
+    // Escape probes use the indices of their one or two mandatory lead points.
+    // Retain them even when a later command triggers another reduction.
+    for(int I=0;I<N;++I){
+        if(std::size_t(I)<Protected)Locked[I]=true;
+        if(Bends[I].W.IsTrafficVia){
+            if(I>0)Locked[I-1]=true;
+            if(I+1<N)Locked[I+1]=true;
+        }
     }
     // Estimate road loss on demand, only when two commands do not fit intact.
     // The mask influences ranking, never collision or cross-water permissions.
@@ -535,25 +544,41 @@ static bool IssuePath(FCFullPortOrder::Queue& Orders,Point Current,Point Target,
     };
     return Accepted(Choose(Orders,Pace==FCFullPortOrder::Pace::March?Request::AuthoredRoadPreferred:Request::Ordinary,Road,Ordinary))&&Commit();
 }
+// Only append on input or repair. Never allocate or plan on a frame transition.
+// Copy at most seven immutable continuations, so a speculative move cannot
+// modify the original route held by the actor or another simulation snapshot.
+static void AttachPlan(FCFullPortOrder::Queue& Q,std::shared_ptr<const FCFullPortOrder::Queue> Plan){
+    if(!Q.Following){Q.Following=std::move(Plan);return;}
+    auto Copy=std::make_shared<FCFullPortOrder::Queue>(*Q.Following);
+    AttachPlan(*Copy,std::move(Plan));
+    Q.Following=std::move(Copy);
+}
 bool Issue(FCFullPortOrder::Queue& Orders,Point Current,Point Target,FCFullPortOrder::Pace Travel,bool Append,FCFullPortOrder::Bounds Bounds,double R){
     using namespace FCFullPortOrder;
     if(Orders.Count>Queue::RoutedCapacity)return false;
-    if(!Append||!Orders.Count||R!=FCShilnaDrivingRecovery::Clearance())
-        return IssuePath(Orders,Current,Target,Travel,Append,Bounds,R);
-    const auto Start=Orders.Items[Orders.Count-1];
+    if(!Append||!Orders.Count){
+        Queue Replacement;
+        if(!IssuePath(Replacement,Current,Target,Travel,false,Bounds,R))return false;
+        Orders=std::move(Replacement);return true;
+    }
+    if(R!=FCShilnaDrivingRecovery::Clearance())
+        return !Orders.Following&&IssuePath(Orders,Current,Target,Travel,true,Bounds,R);
+    const auto Start=Orders.Destination();
     if(!Start.IsCommandEnd||!Fits(Start.Pos,Bounds)||!Fits(Target,Bounds)||!CanStand(Target,R))return false;
     if(Length(Sub(Start.Pos,Target))<=.1&&Start.Travel==Travel)return true;
-    if(std::count_if(Orders.Items.begin(),Orders.Items.begin()+Orders.Count,
-        [](const auto& W){return W.IsCommandEnd;})>=int(Queue::Capacity))return false;
+    if(Orders.Commands()>=Queue::Capacity)return false;
     Queue Leg;
     if(!IssuePath(Leg,Start.Pos,Target,Travel,false,Bounds,R))return false;
-    if(JoinLeg(Orders,Leg,R))return true;
-    if(Travel==Pace::March && IssuePath(Leg,Start.Pos,Target,Pace::Move,false,Bounds,R)){
-        for(std::size_t I=0;I<Leg.Count;++I)Leg.Items[I].Travel=Travel;
-        if(JoinLeg(Orders,Leg,R))return true;
+    // Appending a distant click must not divert a moving convoy off its road.
+    // Keep active passing manoeuvres in the bounded local recovery window.
+    if(!Orders.Following){
+        if(Orders.Count+Leg.Count<=Queue::RoutedCapacity)return JoinLeg(Orders,Leg,R);
+        const bool Passing=std::any_of(Orders.Items.begin(),Orders.Items.begin()+Orders.Count,
+            [](const auto& W){return W.IsTrafficVia;});
+        if(Passing)return JoinLeg(Orders,Leg,R);
     }
-    // A different corridor may still fit without changing the existing prefix.
-    return IssuePath(Orders,Current,Target,Travel,true,Bounds,R);
+    AttachPlan(Orders,std::make_shared<const Queue>(std::move(Leg)));
+    return true;
 }
 bool Repair(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrder::Bounds Bounds,double R,const std::function<bool(Point,Point)>& FirstLeg){
     using namespace Impl;
@@ -563,17 +588,21 @@ bool Repair(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrder::Bounds
     for(std::size_t I=0;I<Orders.Count;++I)if(Orders.Items[I].IsCommandEnd)Remaining.push_back(Orders.Items[I]);
     if(Remaining.empty()||Remaining.size()>Queue::Capacity)return false;
     auto Rebuild=[&](Point Start,Queue& Q){
+        const auto Protected=Q.Count;
         for(const auto& End:Remaining){
             // Preserve an explicitly queued destination even when the previous command ended there.
             const auto Old=Q.Count;
-            const Point From=Old?Q.Items[Old-1].Pos:Start;
-            if(Old&&Q.Items[Old-1].IsCommandEnd&&R==FCShilnaDrivingRecovery::Clearance()&&Distance(From,End.Pos)>.1){
+            const Point From=Old?Q.Destination().Pos:Start;
+            if(Old&&Q.Destination().IsCommandEnd&&R==FCShilnaDrivingRecovery::Clearance()&&Distance(From,End.Pos)>.1){
                 if(!Issue(Q,Start,End.Pos,End.Travel,true,Bounds,R))return false;
             }else{
                 Queue Leg;
-                if(!Issue(Leg,From,End.Pos,End.Travel,false,Bounds,R)||!JoinLeg(Q,Leg,R))return false;
+                if(!Issue(Leg,From,End.Pos,End.Travel,false,Bounds,R))return false;
+                if(Q.Following)AttachPlan(Q,std::make_shared<const Queue>(std::move(Leg)));
+                else if(!JoinLeg(Q,Leg,R,Protected))return false;
             }
         }
+        if(Orders.Following)AttachPlan(Q,Orders.Following);
         return Q.Count>0;
     };
     Queue Candidate;
@@ -741,7 +770,7 @@ bool Yield(FCFullPortOrder::Queue& Orders,Point Current,FCFullPortOrder::Bounds 
     Orders=Fresh;return true;
 }
 
-bool Advance(FCFullPortOrder::Queue& Orders,Point Current,double Seconds,double Speed,Point& Next,double R){
+static bool AdvanceActive(FCFullPortOrder::Queue& Orders,Point Current,double Seconds,double Speed,Point& Next,double R){
     using namespace FCFullPortOrder;
     if(!Impl::ValidClearance(R)||Orders.Count>Queue::RoutedCapacity){Next=Current;return false;}
     Queue Try=Orders;
@@ -767,5 +796,15 @@ bool Advance(FCFullPortOrder::Queue& Orders,Point Current,double Seconds,double 
         return true;
     }
     Next=Current;return false;
+}
+bool Advance(FCFullPortOrder::Queue& Orders,Point Current,double Seconds,double Speed,Point& Next,double R){
+    // Promote only after the last waypoint is reached, never while AdvanceActive
+    // calculates how many corners the proposed movement crossed.
+    if(!AdvanceActive(Orders,Current,Seconds,Speed,Next,R))return false;
+    if(!Orders.Count&&Orders.Following){
+        const auto Plan=Orders.Following;
+        Orders=*Plan;
+    }
+    return true;
 }
 } // namespace FCShilnaWater

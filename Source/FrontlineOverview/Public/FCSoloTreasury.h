@@ -65,7 +65,7 @@ public:
     template<class Spawn>
     bool OpeningPlacedOrders(const std::vector<int>& First,const std::vector<int>& Second,
                              Spawn&& SpawnOpening,bool HasHQ=false) {
-        if(!Configured||Current!=Phase::Setup||OpeningPlaced||First.empty()||Second.empty()||
+        if(!Configured||Current!=Phase::Setup||OpeningPlaced||((First.empty()||Second.empty())&&!(HasHQ&&First.empty()&&Second.empty()))||
            First.size()>24||Second.size()>24)return false;
         auto Candidate=Stock;
         const std::array<const std::vector<int>*,2> Orders{&First,&Second};

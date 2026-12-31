@@ -30,6 +30,12 @@ struct Swivel
 struct Pose
 {
     double Travel=0.,ChassisTurn=0.,Steering=0.,LiftCm=0.,Pitch=0.,Roll=0.;
+    double FrontAngle(double Side,double Length)const{
+        // +Y forward. Turning left shortens the path of the left front wheel.
+        if(Length<.001||std::abs(Steering)<.0001)return Steering;
+        const double T=std::tan(Steering);
+        return std::atan(T/std::clamp(1.+Side*T/(.59*Length),.68,1.32));
+    }
 };
 struct Drive
 {
@@ -56,11 +62,12 @@ struct Drive
         BodyWeight+=(Weight-BodyWeight)*Blend(13.,T);
         Steer+=(.43*Turn*BodyWeight-Steer)*Blend(12.,T);
         Tilt+=(.029*Turn*BodyWeight-Tilt)*Blend(9.,T);
-        const double Phase=TravelCm/std::max(.28*ChassisLengthCm,5.)*2.*Pi;
+        // Bound the highest suspension frequency at the board's compressed vehicle scale.
+        const double Phase=TravelCm/std::max(.96*ChassisLengthCm,27.)*2.*Pi;
         P.Steering=Steer;
-        P.LiftCm=std::min(.012*ChassisLengthCm,.42)*BodyWeight*(1.-std::cos(Phase))*.5;
-        P.Pitch=BodyWeight*(.017*std::sin(Phase)-.032*Accel);
-        P.Roll=Tilt;
+        P.LiftCm=std::min(.011*ChassisLengthCm,.42)*BodyWeight*(.50-.32*std::cos(Phase)-.18*std::cos(.61*Phase));
+        P.Pitch=BodyWeight*(.013*std::sin(Phase)+.004*std::sin(.6*Phase)-.021*Accel);
+        P.Roll=Tilt+.009*BodyWeight*std::sin(.38*Phase);
         return P;
     }
 };
@@ -68,7 +75,7 @@ inline double WheelAngle(double Old,const Pose& P,double RadiusCm,double SideCm,
 {
     if(!std::isfinite(RadiusCm)||RadiusCm<.05||!std::isfinite(SideCm))return Old;
     // Left/right visual tracks travel different distances along a bend.
-    const double Distance=P.Travel+(Tracked?std::clamp(SideCm*P.ChassisTurn,-RadiusCm,RadiusCm):0.);
+    const double Distance=P.Travel+std::clamp(SideCm*P.ChassisTurn,-(Tracked?RadiusCm:std::abs(P.Travel)*.46),Tracked?RadiusCm:std::abs(P.Travel)*.46);
     return Angle(Old-Distance/RadiusCm);
 }
 }

@@ -1,4 +1,5 @@
 ﻿#include "FCOverview.h"
+#include "FCInfantryTransportCatalog.h"
 #include "FCLocalSession.h"
 #include "Engine/GameInstance.h"
 #include "FCFullPortUnits.h"
@@ -40,7 +41,7 @@ bool FFCSoloShopRuntimeAudit::RunTest(const FString&)
     const auto Cards=GM->GetSoloShopView();
     if(!TestTrue(TEXT("Real catalog and selected deck produce reserve tiles"),Cards.has_value()))return false;
     int32 Id=INDEX_NONE;
-    for(const auto& Tab:Cards->Categories)for(const auto& Tile:Tab)if(Tile.BuyEnabled&&Tile.Stock>=2){Id=Tile.Card;break;}
+    for(const auto& Tab:Cards->Categories)for(const auto& Tile:Tab)if(Tile.BuyEnabled&&Tile.Stock>=2&&!FCFieldOrders::Plane(Tile.Card)&&!FCInfantryTransportCatalog::IsRiderLocal(Tile.Card)){Id=Tile.Card;break;}
     if(!TestTrue(TEXT("An affordable available card exists"),Id!=INDEX_NONE))return false;
     const auto Before=GM->GetSoloShopTile(Id);
     if(!TestTrue(TEXT("Reserve tile lookup"),Before.has_value()))return false;

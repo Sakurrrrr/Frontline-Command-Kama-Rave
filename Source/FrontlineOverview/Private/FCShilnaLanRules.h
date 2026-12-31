@@ -1,5 +1,7 @@
 #pragma once
 #include "FCCombatCatalog.h"
+#include "FCFieldOrders.h"
+#include "FCFlight.h"
 #include "FCBoardCombatRules.h"
 #include "FCShilnaWater.h"
 #include "FCShilnaForestRules.h"
@@ -28,8 +30,12 @@ struct Unit {
     FCBoardCombat::Health hp{};
     Order::Queue path{};
     int focus=0,disabled=0,riderOf=0,house=-1,enter=-1,flash=0;
-    bool hold=false,attackMove=false,reverse=false,included=false;
+    bool depot=false,hold=false,attackMove=false,reverse=false,included=false;
     double yaw=0,cool[3]{};
+    FCFlight::Orbit orbit{};
+    int flashTarget=0;
+    unsigned flashSerial=0;
+    bool flashService=false;
     FCShilnaGroundVehiclePacing::Ramp paceRamp{};
     FCShilnaDrivingRecovery::State recovery{};double trafficRetry=0.,trafficLook=0.,trafficFollow=0.,convoyWait=0.;bool trafficWaiting=false;
     bool active()const{return hp.Active()&&!riderOf;}
@@ -47,6 +53,7 @@ struct Game {
     FCMatch::Config options{};
     FCMatch::DeckSnapshot selections[slots]{};
     std::array<std::vector<FCSoloTreasury::Card>,FCMenu::Groups> shelves{};
+    FCFieldOrders::Airfield hangars[slots]{};
     FCSoloTreasury::State wallets[slots]{};
     Point anchors[2]{};
     Order::Bounds board()const{return FCAuthoredMap::Bounds(FCAuthoredMap::ForWorld(options.Map));}
@@ -140,6 +147,7 @@ struct Game {
         auto* a=find(id);
         if(!running||result||!a||a->seat!=s||!a->active())return false;
         Unit& u=*a;
+        if(u.depot&&cmd!=Fire&&cmd!=Stop&&cmd!=Slot1)return false;
         auto* b=find(target);
         switch(cmd){
         case Fire:u.hold=!u.hold;return true;
@@ -172,7 +180,7 @@ struct Game {
              (formation?FCShilnaWater::IssueFormation(u.path,u.pos,p,*formation,pace,append,board(),u.clearance(),free):FCShilnaWater::Issue(u.path,u.pos,p,pace,append,board(),u.clearance()))))return false;
         u.recovery.Reset();u.convoyWait=u.trafficFollow=u.trafficRetry=u.trafficLook=0.;u.trafficWaiting=false;
         u.house=-1;u.enter=cmd==Enter?home:-1;u.focus=0;
-        u.reverse=cmd==Reverse;u.attackMove=cmd==AttackMove;
+        u.orbit.Reset();u.reverse=cmd==Reverse&&!u.card().bAir;u.attackMove=cmd==AttackMove;
         return true;
     }
     void tick(){
@@ -217,12 +225,21 @@ struct Game {
                 if(!victim)continue;
                 engaged=true;
                 if(u.cool[j]>0)continue;
-                u.cool[j]=w.DelaySeconds;u.flash=2;
-                if(repair)FCBoardCombat::ApplyRepair(victim->hp,int(w.Power*100));
-                else FCBoardCombat::ApplyDamage(victim->hp,int(w.Power*100),victim->house>=0);
+                u.cool[j]=w.DelaySeconds;
+                const auto changed=repair?FCBoardCombat::ApplyRepair(victim->hp,int(w.Power*100)):
+                    FCBoardCombat::ApplyDamage(victim->hp,int(w.Power*100),victim->house>=0);
+                if(changed>0){
+                    ++u.flashSerial;u.flash=2;u.flashService=repair;u.flashTarget=victim->id;
+                }
                 if(!victim->hp.Active()){second.removedTokens.push_back(victim->id);release(*victim);}
             }
-            if(u.path.Count&&!u.recovery.Exhausted()&&!(engaged&&u.attackMove)){
+            // Only the authority flies the holding pattern. Snapshots carry ordinary position and heading.
+            if(u.card().Role==FCFlight::Jet){
+                double heading=u.yaw*FCFlight::Radians;
+                if(u.orbit.Step(u.card().Role,u.id,u.path.Count!=0,board(),dt,FCShilnaBoardPace::CruiseById(u.cardId),u.pos,heading))
+                    u.yaw=heading/FCFlight::Radians;
+            }
+            if(u.path.Count&&!u.recovery.Exhausted()&&!(engaged&&u.attackMove&&u.card().Role!=FCFlight::Jet)){
                 namespace Pace=FCShilnaGroundVehiclePacing;
                 constexpr double Deg=180./3.14159265358979323846;
                 const bool vehicle=Pace::VehicleRole(u.card().Role)&&!u.card().bAir;

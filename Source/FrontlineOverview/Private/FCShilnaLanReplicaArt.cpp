@@ -1,5 +1,6 @@
 #include "FCShilnaLanReplicaArt.h"
 #include "FCFullPortUnits.h"
+#include "FCCombatCatalog.h"
 #include "FCShilnaFigureScale.h"
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
@@ -38,6 +39,8 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
 
     const float Dt=FMath::IsFinite(DeltaSeconds)?FMath::Clamp(DeltaSeconds,0.f,.125f):0.f;
     const bool Fresh=!U;
+    const auto* FlightCard=bAir?FCCombatCatalog::Find(FCCombatCatalog::StableCardId(Group,LocalCard)):nullptr;
+    const int32 FlightKind=FlightCard&&FlightCard->bAir?FlightCard->Role:INDEX_NONE;
     const FVector2D Old=Fresh?XY:FVector2D(U->GetActorLocation());
     const double Err=FVector2D::Distance(Old,XY);
     // Never "walk" a freshly visible unit from an old location, a deployment
@@ -52,7 +55,7 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
     {
         Pos=Ground(Draw.X,Draw.Y);
         if(Pos.ContainsNaN())return U?U->Model.Get():nullptr;
-        Pos.X=Draw.X;Pos.Y=Draw.Y;Pos.Z+=bAir?110.:.25;
+        Pos.X=Draw.X;Pos.Y=Draw.Y;Pos.Z+=bAir?FCFlight::Clearance(FlightKind):.25;
     }
     else Pos=U->GetActorLocation();
 
@@ -72,6 +75,7 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
         // Bind *identity only*. Do NOT Configure, BindBoardCard, start its AI,
         // initialize board health/orders, or register an authoritative token.
         U->UnitId=PieceId;U->BoardCardGroup=Group;U->BoardCardId=LocalCard;
+        U->FlightRole=FlightKind;
         U->DesiredVisualYaw=YawRad;U->VisualMotion={YawRad,0.};
         // Plane is exactly at this proxy's anchor. The common appearance loader
         // does the same pivot/ground centering as solo for the selected mesh.
@@ -108,6 +112,10 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
     if(Discontinuity)
     {
         U->VisualMotion={YawRad,0.};
+        U->UnitMotion={};U->FlightBank=0.;
+        U->NextTrail=U->CosmeticClock;U->TrailDistance=U->CosmeticTravelMeters;
+        U->ShilnaFootClock.Reset(U->CosmeticTravelMeters*100.);
+        U->ShilnaSwivel.Reset(YawRad);
         U->ShilnaDrive.Reset(U->CosmeticTravelMeters*100.,YawRad);
     }
     else U->CosmeticTravelMeters+=Travel*.01;
@@ -119,7 +127,9 @@ UStaticMeshComponent* FCLanReplicaArt::Update(APlayerController& Viewer,UStaticM
     }
     // Same cosmetic blending, panel calibration, foot support, component LOD and
     // ambient rotor as solo. Only the displayed transform is an interpolation.
-    U->AdvanceVisualFacing(Dt,!Discontinuity&&FCBoardTravelArt::HasTravel(Travel),U->bShilnaFieldVehicle);
+    // Only a locally simulated driver owns DriveHeadingRadians. A replica must
+    // smooth YawRad, never overwrite the server heading with a default angle.
+    U->AdvanceVisualFacing(Dt,!Discontinuity&&FCBoardTravelArt::HasTravel(Travel),false);
     return U->Model.Get();
 }
 
@@ -175,7 +185,7 @@ bool FFCLanSnapshotArtTest::RunTest(const FString&)
     for(int I=1;I<=60;++I)
     {
         Snap(M2,2,3,I*.4,0.);
-        MaxLeg=FMath::Max(MaxLeg,FMath::Abs(Leg->GetRelativeRotation().Pitch));
+        MaxLeg=FMath::Max(MaxLeg,FMath::Abs(Leg->GetRelativeRotation().Roll));
     }
     TestTrue(TEXT("Received positions move actual split leg"),MaxLeg>2.);
     const FVector Pos=Truck->GetActorLocation();

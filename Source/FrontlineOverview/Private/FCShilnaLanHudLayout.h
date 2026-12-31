@@ -16,6 +16,7 @@ inline constexpr int PerPage=8;
 inline double RowH(Rect R){return std::max(12.,(R.h-170.)/4.);}
 inline Rect Card(Rect R,int I){const double CW=(R.w-24.)/2.;return {R.x+8.+(I%2)*(CW+6.),R.y+62.+(I/2)*RowH(R),CW,RowH(R)-3.};}
 inline Rect Category(Rect R,int I){const double CW=(R.w-16.)/9.;return {R.x+8.+I*CW,R.y+34.,CW-2.,24.};}
+inline Rect Airfield(Rect R){return {R.x+R.w-252.,R.y+4.,163.,27.};}
 inline Rect Page(Rect R,bool Next){return {R.x+R.w-(Next?40.:81.),R.y+4.,35.,27.};}
 inline Rect Entry(Rect R){return {R.x+8.,R.y+R.h-105.,R.w-16.,28.};}
 inline Rect Carrier(Rect R){return {R.x+8.,R.y+R.h-72.,R.w-16.,28.};}

@@ -211,7 +211,7 @@ void SFCCampaignGallery::Construct(const FArguments& Args)
             +SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
             [Type(TEXT("\u0410\u0420\u0425\u0418\u0412 \u041a\u0410\u041c\u041f\u0410\u041d\u0418\u0418  /  2046\u20132047"),12,Green,true)]
             +SHorizontalBox::Slot().AutoWidth()
-            [SNew(SButton).Tag(FName(TEXT("FCCampaignHome"))).Text(Str(TEXT("\u0412 \u0448\u0442\u0430\u0431")))
+            [SNew(SButton).Tag(FName(TEXT("FCCampaignHome"))).Text(Str(TEXT("‹  К сюжету и картам")))
               .OnClicked_Lambda([this](){ReturnHome.ExecuteIfBound();return FReply::Handled();})]]
         +SVerticalBox::Slot().FillHeight(1.f)[SAssignNew(Body,SBox)]
         +SVerticalBox::Slot().AutoHeight().Padding(0,7,0,0)

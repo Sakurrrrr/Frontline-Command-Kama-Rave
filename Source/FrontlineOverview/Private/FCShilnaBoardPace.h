@@ -12,7 +12,7 @@ constexpr double MovementRate(double PreviousRate){return PreviousRate*UnitMovem
 inline constexpr double LegacyCruise=MovementRate(430.);
 // Baseline crossing times; the half-speed tempo doubles the playable crossing times.
 // Scout, foot, heavy, slow support, service, carrier, rotor, fast air.
-inline constexpr double CrossingSeconds[] = {98., 232., 140., 159., 137., 108., 81., 69.};
+inline constexpr double CrossingSeconds[] = {98., 232., 140., 159., 137., 108., 81., 28.75};
 inline constexpr double Median[] = {86.5, 48.5, 43.5, 36.5, 52.5, 72.5, 97.5, 139.5};
 // Same stable card order as FCCombatCatalog. Rust world.bin's speed field (336 cards),
 // then data.rs HQ and seven sets of three extra game cards. No real equipment data.
@@ -80,11 +80,12 @@ constexpr bool AllCardsBounded()
     {
         const int Id=FCCombatCatalog::StableCardId(Group,Local);
         if(Id<0)continue;
-        if(Authored[Id]==0 || Cruise(Group,Local)<=0. || Cruise(Group,Local)>=LegacyCruise)return false;
+        if(Authored[Id]==0 || Cruise(Group,Local)<=0. || Cruise(Group,Local)>=(FCCombatCatalog::Cards[Id].Role==7?500.:LegacyCruise))return false;
     }
     return true;
 }
 static_assert(AllCardsBounded());
+static_assert(Cruise(0,21)>LegacyCruise && Cruise(0,18)<LegacyCruise);
 static_assert(Cruise(0,3)!=Cruise(0,4));
 static_assert(Cruise(0,3)<Cruise(0,6) && Cruise(0,6)<Cruise(0,15) && Cruise(0,15)<Cruise(0,21));
 }

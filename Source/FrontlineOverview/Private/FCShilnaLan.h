@@ -5,6 +5,7 @@
 #include "GameFramework/HUD.h"
 #include "FCMatchContract.h"
 #include "Engine/Texture2D.h"
+#include "FCUnitMotion.h"
 #include "FCShilnaLan.generated.h"
 
 namespace ShilnaLan { struct Game; }
@@ -36,7 +37,9 @@ struct FFCLanPiece {
     UPROPERTY() float Y=0.f;
     UPROPERTY() int16 Yaw=0;
     UPROPERTY() int16 Health=0;
+    UPROPERTY() bool bDepot=false;
     UPROPERTY() uint8 Flags=0;
+    UPROPERTY() uint16 MotionCue=0;
     UPROPERTY() int16 Carrier=0;
     UPROPERTY() float DestX=0.f;
     UPROPERTY() float DestY=0.f;
@@ -79,6 +82,7 @@ struct FFCLanView {
     UPROPERTY() int32 Remaining=0;
     UPROPERTY() int32 Amber=0;
     UPROPERTY() int32 Teal=0;
+    UPROPERTY() TArray<uint8> FlightStock;
     UPROPERTY() TArray<uint8> Stock;
     UPROPERTY() TArray<uint8> Zones;
     UPROPERTY() TArray<FFCLanPiece> Pieces;
@@ -100,6 +104,10 @@ public:
     int32 LanSeenRound=INDEX_NONE,LanShopCategory=INDEX_NONE,LanSeenReply=0,LanShopPage=0,LanPickedCarrier=INDEX_NONE,LanPickedEntrance=INDEX_NONE,LanPickedCard=INDEX_NONE;
     FString LanNotice; double LanNoticeUntil=0.;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> LanMapTexture;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> ReserveAtlas;
+    TSharedPtr<struct FFCMeadow> Meadow;
+    TSharedPtr<struct FFCWingHUD> WingHUD;
+    bool bAtlasTried=false;
     int32 Budget=8;
     bool Screen(const FFCLanPiece& Piece,FVector2D& Pixel) const;
     TArray<int32> Selected;
@@ -109,7 +117,7 @@ public:
     int32 Formation=0;
     FVector Center=FVector::ZeroVector;
     double Zoom=2400,Heading=0,LanZoomTarget=2400,LanTilt=52; bool bLanOrbitHeld=false;
-    TMap<int32,TWeakObjectPtr<UStaticMeshComponent>> Models; TMap<int32,FBox2D> LanPlateHit; FIntPoint LanPlateViewport{}; uint64 LanPlateFrame=0; TMap<int32,bool> LanVisualFlash;
+    TMap<int32,TWeakObjectPtr<UStaticMeshComponent>> Models; TMap<int32,FBox2D> LanPlateHit; FIntPoint LanPlateViewport{}; uint64 LanPlateFrame=0; TMap<int32,FCUnitMotion::Observation> LanVisualFlash;
     // Reliable append-only scenery batches go only to this owning connection, never to the live-unit UI.
     UFUNCTION(Client,Reliable) void ClientWreckBatch(int32 Round,const TArray<FFCLanWreck>& Batch);
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;

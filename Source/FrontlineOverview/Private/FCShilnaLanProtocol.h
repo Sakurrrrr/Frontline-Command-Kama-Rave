@@ -15,8 +15,8 @@
 // Compatibility only: the digest is deterministic, not authentication or a substitute
 // for the host's authoritative catalog, validation, ownership and visibility rules.
 namespace FCLanProtocol {
-inline constexpr int Version=6;
-inline constexpr std::string_view VersionText="6";
+inline constexpr int Version=8; // Snapshot includes a short-lived, visibility-filtered animation cue.
+inline constexpr std::string_view VersionText="8";
 inline constexpr std::size_t MaxDeckCards=40,MaxUnitOrderIds=40,MaxDeckText=140;
 static_assert(FCExpanded::Capacity-1<=std::numeric_limits<std::uint8_t>::max());
 static_assert(FCSoloTreasury::MaxStock<=std::numeric_limits<std::uint8_t>::max());

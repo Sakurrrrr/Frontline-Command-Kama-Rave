@@ -368,6 +368,8 @@ public:
         for(int32 I=0;I<static_cast<int32>(Installed.size());++I)Installed[I]=RoutePackagePresent(I);
         if(!FCMatch::Playable(LocalConfig.Map))LocalConfig.Map=FCMatch::World::Shilna;
         RoutePicker.Begin(FCMatch::Index(LocalConfig.Map),Installed);
+        SetCanTick(true);
+        LoadHQShots();
         ChildSlot
         [
             SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(Ink).Padding(FMargin(18,12))
@@ -422,6 +424,10 @@ public:
             },
             [WeakThis](){if(const auto Menu=WeakThis.Pin())Menu->SwitchHQTab(1);});
         RefreshProfileItems();
+        if(Owner.IsValid()&&Owner->GetWorld()&&Owner->GetWorld()->URL.HasOption(TEXT("FCMapLibraryReturn"))){
+            OpenPlayView(EPlayView::World);
+            HeroFocusPending=EntryButtons[1];
+        }
     }
     virtual bool SupportsKeyboardFocus() const override{return true;}
     virtual FReply OnPreviewKeyDown(const FGeometry& G,const FKeyEvent& E) override
@@ -433,7 +439,7 @@ public:
         {
             if(PlayView==EPlayView::Campaign&&CampaignGallery&&CampaignGallery->HandleBack())
                 return FReply::Handled();
-            OpenPlayView(EPlayView::Home);return FReply::Handled();
+            return GoBackInHQ();
         }
         using namespace FCMenuShortcuts;
         const FKey Physical=E.GetKey();
@@ -696,7 +702,7 @@ private:
 
 
     // A front door shared by both match types. Selecting a mode opens its setup, not a match.
-    enum class EPlayView : uint8 { Home, Solo, Lan, Exit, Campaign };
+    enum class EPlayView : uint8 { Home, Solo, Lan, Exit, Campaign, World };
     EPlayView PlayView=EPlayView::Home;
     TSharedPtr<SBox> WorkshopHost;
     bool WorkshopMounted=false;
@@ -715,16 +721,19 @@ private:
         [SNew(STextBlock).Text(Title).ColorAndOpacity(Pale).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),25))]
         +SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(Hint).ColorAndOpacity(Pale).AutoWrapText(true)];
     }
-    TSharedPtr<FSlateDynamicImageBrush> HQShots[4];
+    TSharedPtr<FSlateDynamicImageBrush> HQShots[7];
     TSharedPtr<SButton> ModeButtons[2],EntryButtons[2];
 
     void LoadHQShots()
     {
         if(!FApp::CanEverRender()||FParse::Param(FCommandLine::Get(),TEXT("nullrhi"))||!FSlateApplication::IsInitialized()||!FSlateApplication::Get().GetRenderer())return;
         const TCHAR* Names[]={TEXT("Slate/FrontlineHQ/ShilnaOverview.png"),TEXT("Slate/FrontlineHQ/ShilnaVillage.png"),
-                              TEXT("Slate/FrontlineHQ/ShilnaForest.png"),TEXT("CampaignAtlas/HQ_Preview.png")};
-        for(int32 I=0;I<4;++I){
+                              TEXT("Slate/FrontlineHQ/ShilnaForest.png"),TEXT("CampaignAtlas/HQ_Preview.png"),TEXT("Slate/FrontlineHQ/AtnyaOverview.png"),
+                              TEXT("Slate/FrontlineHQ/AtnyaDetail.png"),TEXT("Slate/FrontlineHQ/AtnyaDetail2.png")};
+        static_assert(UE_ARRAY_COUNT(Names)==UE_ARRAY_COUNT(HQShots));
+        for(int32 I=0;I<UE_ARRAY_COUNT(Names);++I){
             const FString Path=FPaths::Combine(FPaths::ProjectContentDir(),Names[I]);
+            if(!IFileManager::Get().FileExists(*Path))continue;
             const FName Resource(*Path);
             const FIntPoint Size=FSlateApplication::Get().GetRenderer()->GenerateDynamicImageResource(Resource);
             if(Size.X>0 && Size.Y>0)
@@ -779,7 +788,7 @@ private:
             ];
     }
 
-    // Home-screen entries: discoverable visual cards, not additional top tabs.
+    // Nested world entries; do not expose these as main-menu tiles or extra top tabs.
     TSharedRef<SWidget> EntryCard(int32 Id)
     {
         const bool bStory=Id==0;
@@ -842,39 +851,139 @@ private:
         const float Height=Pages?float(Pages->GetCachedGeometry().GetLocalSize().Y):0.f;
         return FOptionalSize(FMath::Clamp((Height>1.f?Height:720.f)*Fraction,Minimum,Maximum));
     }
+    // Only the two attached slides move; the HQ chrome and match controls never animate.
+    struct FHeroFrame { int32 PhotoId; const TCHAR* MapTitle; const TCHAR* Place; };
+    static const TArray<FHeroFrame>& HeroFrames()
+    {
+        static const TArray<FHeroFrame> Frames{
+            {0,TEXT("ШИЛЬНА"),TEXT("Общий план")}, {4,TEXT("АТНЯ"),TEXT("Общий план")},
+            {1,TEXT("ШИЛЬНА"),TEXT("Посёлок")}, {5,TEXT("АТНЯ"),TEXT("Деревенская улица")},
+            {2,TEXT("ШИЛЬНА"),TEXT("Лесной массив")}, {6,TEXT("АТНЯ"),TEXT("Река и мост")}
+        };
+        return Frames;
+    }
+    TSharedPtr<SButton> HeroButton;
+    TSharedPtr<SWidget> HeroFocusPending;
+    TArray<int32> HeroOrder;
+    TArray<TSharedPtr<SBox>> HeroSlides;
+    int32 HeroCurrent=0,HeroTarget=INDEX_NONE;
+    float HeroClock=0.f;
+    static constexpr float HeroStill=6.5f,HeroSlide=.72f;
+
+    void ShowHeroSlide(int32 Slide,float Shift)
+    {
+        const auto& Box=HeroSlides[Slide];
+        Box->SetRenderTransform(TOptional<FSlateRenderTransform>(FSlateRenderTransform(FVector2f(Shift,0.f))));
+        Box->SetVisibility(EVisibility::HitTestInvisible);
+    }
+    void RequestHeroSlide(int32 Dest)
+    {
+        if(HeroSlides.Num()<2||!HeroSlides.IsValidIndex(Dest)||HeroTarget!=INDEX_NONE)return;
+        HeroClock=0.f;
+        if(Dest!=HeroCurrent)HeroTarget=Dest;
+    }
+    virtual void Tick(const FGeometry& G,double Now,float Delta) override
+    {
+        SCompoundWidget::Tick(G,Now,Delta);
+        if(HeroFocusPending.IsValid()){
+            const auto ToFocus=MoveTemp(HeroFocusPending);
+            FSlateApplication::Get().SetKeyboardFocus(ToFocus,EFocusCause::Navigation);
+        }
+        if(!Pages||Pages->GetActiveWidgetIndex()!=0||PlayView!=EPlayView::Home||HeroSlides.Num()<2||!HeroButton||
+           !FSlateApplication::Get().IsActive())return;
+        const float W=HeroButton->GetCachedGeometry().GetLocalSize().X;
+        if(W<1.f)return;
+        HeroClock+=FMath::Clamp(Delta,0.f,.1f);
+        if(HeroTarget==INDEX_NONE){
+            if(HeroClock<HeroStill)return;
+            RequestHeroSlide((HeroCurrent+1)%HeroSlides.Num());
+        }
+        const float T=FMath::Clamp(HeroClock/HeroSlide,0.f,1.f);
+        const float Ease=T*T*(3.f-2.f*T);
+        ShowHeroSlide(HeroCurrent,-Ease*W);
+        ShowHeroSlide(HeroTarget,(1.f-Ease)*W);
+        if(T>=1.f){
+            HeroSlides[HeroCurrent]->SetVisibility(EVisibility::Collapsed);
+            HeroCurrent=HeroTarget;HeroTarget=INDEX_NONE;HeroClock=0.f;
+        }
+    }
+    FReply GoBackInHQ()
+    {
+        const bool Story=PlayView==EPlayView::Campaign,World=PlayView==EPlayView::World;
+        OpenPlayView(Story?EPlayView::World:EPlayView::Home);
+        if(Story)HeroFocusPending=EntryButtons[0];
+        else if(World)HeroFocusPending=HeroButton;
+        return FReply::Handled();
+    }
+    TSharedRef<SWidget> BuildHero()
+    {
+        auto Deck=SNew(SOverlay).Clipping(EWidgetClipping::ClipToBoundsAlways);
+        auto Dots=SNew(SHorizontalBox);
+        const auto& Frames=HeroFrames();
+        for(int32 I=0;I<Frames.Num();++I)if(HQShots[Frames[I].PhotoId].IsValid())HeroOrder.Add(I);
+        if(HeroOrder.IsEmpty())HeroOrder.Add(0); // Keep the entry accessible even if all photos are missing.
+        for(int32 I=0;I<HeroOrder.Num();++I){
+            const auto& Frame=Frames[HeroOrder[I]];
+            auto Slide=SNew(SBox)
+                .Visibility(I==0?EVisibility::HitTestInvisible:EVisibility::Collapsed)
+                [SNew(SOverlay).Clipping(EWidgetClipping::ClipToBoundsAlways)
+                 +SOverlay::Slot()[Photo(Frame.PhotoId)]
+                 +SOverlay::Slot().VAlign(VAlign_Bottom)
+                 [SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+                    .BorderBackgroundColor(FLinearColor(.014f,.026f,.030f,.79f)).Padding(FMargin(18,9,16,13))
+                    [SNew(SVerticalBox)
+                     +SVerticalBox::Slot().AutoHeight()
+                     [SNew(STextBlock).Text(FText::FromString(Frame.MapTitle)).ColorAndOpacity(Pale)
+                         .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),36))]
+                     +SVerticalBox::Slot().AutoHeight()
+                     [SNew(STextBlock).Text(FText::FromString(Frame.Place)).ColorAndOpacity(Mint)
+                         .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"),12))]]]];
+            HeroSlides.Add(Slide);Deck->AddSlot()[Slide];
+            Dots->AddSlot().AutoWidth().VAlign(VAlign_Center)
+             [SNew(SButton).ButtonStyle(FCoreStyle::Get(),"NoBorder").ContentPadding(FMargin(4,6))
+                .ToolTipText(FText::Format(LOCTEXT("HQFrameTooltip","{0}: {1}"),FText::FromString(Frame.MapTitle),FText::FromString(Frame.Place)))
+                .OnClicked_Lambda([this,I](){RequestHeroSlide(I);return FReply::Handled();})
+                [SNew(SBox).WidthOverride(13.f).HeightOverride(5.f)
+                 [SNew(SBorder).Padding(0).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+                  .BorderBackgroundColor_Lambda([this,I](){return (HeroTarget!=INDEX_NONE?HeroTarget:HeroCurrent)==I?Mint:FLinearColor(.35f,.42f,.41f,1.f);})]]];
+        }
+        return SNew(SOverlay).Clipping(EWidgetClipping::ClipToBoundsAlways)
+            +SOverlay::Slot()
+            [SAssignNew(HeroButton,SButton).Tag(FName(TEXT("FCHQWorldBanner"))).HAlign(HAlign_Fill).VAlign(VAlign_Fill)
+              .ButtonStyle(FCoreStyle::Get(),"NoBorder").ContentPadding(0)
+              .ToolTipText(LOCTEXT("HQBannerTip","Открыть сюжет кампании и обзор карт"))
+              .OnClicked_Lambda([this](){OpenPlayView(EPlayView::World);HeroFocusPending=EntryButtons[0];return FReply::Handled();})
+              [SNew(SOverlay).Visibility(EVisibility::HitTestInvisible)
+               +SOverlay::Slot()[Deck]
+               +SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(16,12)
+               [FlagLabel(LOCTEXT("HQWorldBadge","КАМА   /   ИГРОВЫЕ ЛОКАЦИИ"),Mint)]
+               +SOverlay::Slot().VAlign(VAlign_Bottom).HAlign(HAlign_Right).Padding(12,10,14,13)
+               [FlagLabel(LOCTEXT("HQWorldCTA","СЮЖЕТ И КАРТЫ   ›"),Pale)]
+               +SOverlay::Slot().VAlign(VAlign_Bottom)
+               [SNew(SBox).HeightOverride(3.f)[SNew(SBorder).Padding(0).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+                  .BorderBackgroundColor_Lambda([this](){return HeroButton&&(HeroButton->IsHovered()||HeroButton->HasKeyboardFocus())?Mint:FLinearColor(.12f,.18f,.15f,1.f);})]]]]
+            +SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0,0,0,9)[Dots];
+    }
+    TSharedRef<SWidget> BuildWorldHub()
+    {
+        return SNew(SScrollBox).Tag(FName(TEXT("FCHQWorldHub")))
+        +SScrollBox::Slot()[SNew(SVerticalBox)
+            +SVerticalBox::Slot().AutoHeight().Padding(2,8,2,18)
+            [SectionTitle(LOCTEXT("HQWorldSection","ШТАБ   /   МИР ИГРЫ"),
+                 LOCTEXT("HQWorldTitle","Сюжет и карты"),LOCTEXT("HQWorldHint","Читай хронику кампании или осмотри игровые карты в 3D."))]
+            +SVerticalBox::Slot().AutoHeight()
+            [SNew(SBox).HeightOverride_Lambda([this](){return HomeHeight(.45f,165.f,420.f);})
+             [SNew(SHorizontalBox)
+                +SHorizontalBox::Slot().FillWidth(1).Padding(0,0,4,0)[EntryCard(0)]
+                +SHorizontalBox::Slot().FillWidth(1).Padding(4,0,0,0)[EntryCard(1)]]]];
+    }
     TSharedRef<SWidget> BuildWelcome()
     {
-        LoadHQShots();
         return SNew(SScrollBox).Tag(FName(TEXT("FCMainHeadquartersRoot")))
         +SScrollBox::Slot()
         [SNew(SVerticalBox)
          +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)
-        [SNew(SBox).HeightOverride_Lambda([this](){return HomeHeight(.36f,158.f,390.f);})
-         [SNew(SOverlay).Clipping(EWidgetClipping::ClipToBounds)
-            +SOverlay::Slot()[Photo(0)]
-            +SOverlay::Slot().VAlign(VAlign_Top).HAlign(HAlign_Left).Padding(20,14)
-            [FlagLabel(LOCTEXT("HQTheatre","КАМА   /   ОПЕРАЦИОННЫЙ РАЙОН  01"),Mint)]
-            +SOverlay::Slot().VAlign(VAlign_Bottom).Padding(24,10,24,17)
-            [
-                SNew(SVerticalBox)
-                +SVerticalBox::Slot().AutoHeight()
-                [SNew(STextBlock).Text(LOCTEXT("HQMapTitleCaps","ШИЛЬНА")).ColorAndOpacity(Pale)
-                    .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),43)).ShadowOffset(FVector2D(2,2))]
-                +SVerticalBox::Slot().AutoHeight().Padding(2,0)
-                [SNew(STextBlock).Text(LOCTEXT("HQBrief","Лесные массивы, переправы и посёлки Прикамья."))
-                    .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"),14)).ColorAndOpacity(Pale).ShadowOffset(FVector2D(1,1))]
-            ]
-            +SOverlay::Slot().VAlign(VAlign_Top).HAlign(HAlign_Right).Padding(20,14)
-            [FlagLabel(LOCTEXT("HQPhotoLegend","СНИМОК ИЗ ИГРЫ   /   ОБЩИЙ ПЛАН"),Pale)]
-        ]]
-        +SVerticalBox::Slot().AutoHeight().Padding(1,4,0,5)
-        [SNew(STextBlock).Text(LOCTEXT("HQExplore","\u041c\u0418\u0420 \u0418\u0413\u0420\u042b   /   \u0418\u0421\u0422\u041e\u0420\u0418\u042f \u0418 \u041a\u0410\u0420\u0422\u042b")).ColorAndOpacity(Mint)
-            .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),12))]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,10)
-        [SNew(SBox).HeightOverride_Lambda([this](){return HomeHeight(.20f,132.f,207.f);})
-            [SNew(SHorizontalBox)
-                +SHorizontalBox::Slot().FillWidth(1).Padding(0,0,4,0)[EntryCard(0)]
-                +SHorizontalBox::Slot().FillWidth(1).Padding(4,0,0,0)[EntryCard(1)]]]
+        [SNew(SBox).HeightOverride_Lambda([this](){return HomeHeight(.59f,205.f,660.f);})[BuildHero()]]
         +SVerticalBox::Slot().AutoHeight().Padding(1,0,0,5)
         [SNew(STextBlock).Text(LOCTEXT("HQSelect","НОВЫЙ МАТЧ")).ColorAndOpacity(Mint)
             .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"),12))]
@@ -962,8 +1071,8 @@ private:
         return SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight().Padding(2,0,2,5)
         [SNew(SButton).HAlign(HAlign_Left).Text(LOCTEXT("HQHomeBack","‹  Назад в штаб"))
-            .Visibility_Lambda([this](){return PlayView==EPlayView::Home?EVisibility::Collapsed:EVisibility::Visible;})
-            .OnClicked_Lambda([this](){OpenPlayView(EPlayView::Home);return FReply::Handled();})]
+            .Visibility_Lambda([this](){return PlayView==EPlayView::Home||PlayView==EPlayView::Campaign?EVisibility::Collapsed:EVisibility::Visible;})
+            .OnClicked(this,&SFCMainMenu::GoBackInHQ)]
         +SVerticalBox::Slot().FillHeight(1)
         [SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return static_cast<int32>(PlayView);})
             +SWidgetSwitcher::Slot()[BuildWelcome()]
@@ -972,9 +1081,9 @@ private:
             +SWidgetSwitcher::Slot()[BuildExitPage()]
             +SWidgetSwitcher::Slot()[SAssignNew(CampaignGallery,SFCCampaignGallery)
                 .OnReturnHome_Lambda([this](){
-                    OpenPlayView(EPlayView::Home);
-                    if(EntryButtons[0])FSlateApplication::Get().SetKeyboardFocus(EntryButtons[0],EFocusCause::Navigation);
-                })]];
+                    GoBackInHQ();
+                })]
+            +SWidgetSwitcher::Slot()[BuildWorldHub()]];
     }
 
     void RebindWorkshopAfterImport()
@@ -1023,6 +1132,7 @@ private:
         if(CatalogPreview && I==FCMenuShortcuts::N(FCMenuShortcuts::Tab::Catalog)){
             CatalogPreview->EnsureLoaded();CatalogPreview->RefreshDeckGroup();
         }
+        HeroFocusPending.Reset();
         if(I==0)PlayView=EPlayView::Home;
         MapLibraryError=FText::GetEmpty();
         if(CampaignGallery)CampaignGallery->SetPageActive(false);
@@ -1368,11 +1478,11 @@ private:
                 ? FText::Format(LOCTEXT("DeckNamedCardId","{0} · ID {1}"),FText::FromString(Info->Label),FText::AsNumber(Local))
                 : FText::Format(LOCTEXT("DeckUnnamedCardId","Карточка {0}"),FText::AsNumber(Local));
             const FText Row=FText::Format(Facts.InStandardOpening
-                ? LOCTEXT("DeckOpeningRow","{0}. Старт · {1} · {2} очк.")
+                ? LOCTEXT("DeckOpeningRow","{0}. Быстро · {1} · {2} очк.")
                 : LOCTEXT("DeckLaterRow","{0}. {1} · {2} очк."),
                 FText::AsNumber(Facts.Number),Card,FText::AsNumber(Facts.Points));
             const FText Hint=Facts.InStandardOpening
-                ? FText::Format(LOCTEXT("DeckOpeningRowHelp","{0}\nПервые {1} карт выходят на поле в стандартном одиночном матче."),
+                ? FText::Format(LOCTEXT("DeckOpeningRowHelp","{0}\nПервые {1} карт доступны для быстрой покупки."),
                     Row,FText::AsNumber(FCMenu::StandardOpeningSize))
                 : Row;
             ProfileItems->AddSlot().Padding(2,1)

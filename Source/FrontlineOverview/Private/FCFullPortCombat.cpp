@@ -190,6 +190,10 @@ void UFCFullPortRosterComponent::AdvanceBoardCombat(double Dt,UFCObjectiveLoopCo
         // can still run when combat is inactive, but cannot leave a stale visibility flag here.
         FCShilnaForestRuntime::ApplyOpponentVisibilitySnapshot(*this,*A,bKnown);
     }
+    if(auto* Trails=GetWorld()->GetSubsystem<UFCShilnaCombatPresentationSubsystem>())
+        for(AFCFullPortUnit* U:Figures)
+            if(IsVisibleOnBoard(U)&&(U->GetSide()==EFCFullPortSide::Player||KnownOpponent.Contains(U->GetUnitId())))
+                Trails->TraceVisible(*U);
     auto* const Audio=GetWorld()->GetSubsystem<UShilnaAudioSubsystem>();
     const auto VehicleKind=[](const AFCFullPortUnit& U) -> TOptional<bool>
     {
@@ -298,12 +302,17 @@ void UFCFullPortRosterComponent::AdvanceBoardCombat(double Dt,UFCObjectiveLoopCo
             const FVector2D Aim=(BoardXY(*Best)-From).GetSafeNormal();
             if(!Aim.IsNearlyZero()){U->BoardCombatDirection=Aim;U->BoardCombatDirectionSeconds=.65;++U->BoardCombatPulse;
                 if(!U->IsHidden()&&!IsSeatedFigure(U))U->SetActorTickEnabled(true);}
+            if(bVisibleFrom&&!IsSeatedFigure(U)){
+                const bool bKnownAim=bVisibleTo&&!Aim.IsNearlyZero();
+                U->PlayUnitAction(bRepair,bKnownAim,bKnownAim?FMath::Atan2(Aim.Y,Aim.X):0.);
+            }
+            if(bVisibleTo&&!bRepair&&Best->BoardHealth.Active()&&!IsSeatedFigure(Best))Best->PlayUnitHit();
             if(bVisibleFrom||bVisibleTo)
             {
                 const FVector CueFrom=bVisibleFrom?(VisibleShotOrigin.IsSet()?VisibleShotOrigin.GetValue():AtSite(*U)):FVector::ZeroVector;
                 const FVector CueTo=bVisibleTo?AtSite(*Best):FVector::ZeroVector;
                 FCShilnaCombatPresentation::Emit(GetWorld(),CueFrom,CueTo,bVisibleFrom,bVisibleTo,true,
-                    bRepair?FCShilnaCombatPresentation::EStyle::Repair:FCShilnaCombatPresentation::EStyle::Light);
+                    FCShilnaCombatPresentation::ForAction(Card->Role,bRepair));
             }
             if(bAudit)
                 UE_LOG(LogTemp,Display,TEXT("FRONTLINE_BOARD_COMBAT state=%s actor=%d target=%d hp_before100=%d hp_after100=%d armor_pct=%d garrison=%d effect=%d delay_ms=%d visible_from=%d visible_to=%d"),

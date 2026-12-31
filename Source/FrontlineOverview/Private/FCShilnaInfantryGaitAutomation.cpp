@@ -35,10 +35,10 @@ bool FFCShilnaInfantryGait::RunTest(const FString&)
     const float Dt=1.f/60.f;const auto Box=FCFullPortOrder::Bounds{};
     Ok&=TestTrue(TEXT("Normal move order accepted"),U->IssueMove(FVector2D(Origin.X+1500.,Origin.Y),FCFullPortOrder::Pace::Move,false,Box));
     auto Ref=U->GetMoveQueue();FCFullPortOrder::Point P{Origin.X,Origin.Y};
-    double MaxGait=0.,WorstGround=0.,WorstPen=0.,WorstOrder=0.;int Strides=0;double Prev=L->GetRelativeRotation().Pitch;
+    double MaxGait=0.,WorstGround=0.,WorstPen=0.,WorstOrder=0.;int Strides=0;double Prev=L->GetRelativeRotation().Roll;
     for(int I=0;I<240;++I){ // same 860 cm of walking at half speed
         P=FCFullPortOrder::Advance(Ref,P,Dt,FCShilnaBoardPace::LegacyCruise);U->Tick(Dt);
-        const double A=L->GetRelativeRotation().Pitch,Left=Bottom(L)-L0,Right=Bottom(R)-R0;
+        const double A=L->GetRelativeRotation().Roll,Left=Bottom(L)-L0,Right=Bottom(R)-R0;
         WorstGround=FMath::Max(WorstGround,FMath::Abs(FMath::Min(Left,Right)));
         WorstPen=FMath::Max(WorstPen,-FMath::Min(Left,Right));MaxGait=FMath::Max(MaxGait,FMath::Abs(A));
         if(Prev<=0.&&A>0.)++Strides;Prev=A;
@@ -51,8 +51,8 @@ bool FFCShilnaInfantryGait::RunTest(const FString&)
     U->SetSimulationPaused(true);U->Tick(Dt);
     Ok&=TestTrue(TEXT("Pause freezes feet and simulation"),L->GetRelativeTransform().Equals(BeforePause,1.e-6)&&Root.Equals(U->GetActorLocation(),1.e-6));
     U->SetSimulationPaused(false);U->Halt();for(int I=0;I<120;++I)U->Tick(Dt);
-    Ok&=TestTrue(TEXT("Stop settles both feet without moving the unit"),FMath::Abs(L->GetRelativeRotation().Pitch)<.01&&
-        FMath::Abs(R->GetRelativeRotation().Pitch)<.01&&Root.Equals(U->GetActorLocation(),1.e-6));
+    Ok&=TestTrue(TEXT("Stop settles both feet without moving the unit"),FMath::Abs(L->GetRelativeRotation().Roll)<.01&&
+        FMath::Abs(R->GetRelativeRotation().Roll)<.01&&Root.Equals(U->GetActorLocation(),1.e-6));
     UE_LOG(LogTemp,Display,TEXT("SHILNA_GAIT_ACTOR_%s stride_crossings=%d max_leg_angle_deg=%.3f support_err_local_cm=%.5f order_err_world_cm=%.5f"),
         Ok?TEXT("PASS"):TEXT("FAIL"),Strides,MaxGait,WorstGround,WorstOrder);
     W->DestroyWorld(false);return Ok;

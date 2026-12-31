@@ -35,11 +35,11 @@ bool FFCSoloInitialRosterRuntime::RunTest(const FString&)
     FCMatch::RuntimeDeck Deck;
     TestTrue(TEXT("Selected native deck installed"),Deck.Load(Options,Selected));
     TestTrue(TEXT("Both initial native rosters placed"),Roster->StartSelectedRoster(Deck,false,FCMatch::RivalGroup(Options)));
-    TestEqual(TEXT("Six player draft cards consumed"),Deck.NumDeployed(),6);
+    TestEqual(TEXT("All cards still in reserve"),Deck.NumDeployed(),0);
     const auto Player=Roster->GetSideUnits(EFCFullPortSide::Player);
     const auto Rival=Roster->GetSideUnits(EFCFullPortSide::Opponent);
-    TestEqual(TEXT("Seven local player figures"),Player.Num(),7);
-    TestEqual(TEXT("Seven local AI figures"),Rival.Num(),7);
+    TestEqual(TEXT("Two local player figures"),Player.Num(),2);
+    TestEqual(TEXT("Two local AI figures"),Rival.Num(),2);
 
     const auto Measure=[this](const TArray<AFCFullPortUnit*>& Units,const FCMenu::Items& Expected)
     {
@@ -50,13 +50,13 @@ bool FFCSoloInitialRosterRuntime::RunTest(const FString&)
             if(!TestNotNull(TEXT("Spawned actor exists"),Unit))continue;
             TestFalse(TEXT("Actor has a native appearance"),Unit->GetRustVisualPath().IsEmpty());
             const int32 Local=Unit->GetBoardCardId();
-            if(Local==48)++HQ;else Actual.push_back(Local);
+            if(Local==48)++HQ;else if(Unit->IsFieldDepot())Actual.push_back(Local);
         }
         TestEqual(TEXT("One separate headquarters figure"),HQ,1);
         TestTrue(TEXT("Opening card order observed in native actors"),Actual==Expected);
     };
-    Measure(Player,Profile.Rows[0][2]);
-    Measure(Rival,Profile.Rows[6][1]);
+    Measure(Player,{12});
+    Measure(Rival,{12});
     TestTrue(TEXT("Fixture player control marker present"),Roster->CountControlTokensInRadius(EFCFullPortSide::Player,FVector(-1300,0,0),600.f)==1);
     TestTrue(TEXT("Fixture rival control marker present"),Roster->CountControlTokensInRadius(EFCFullPortSide::Opponent,FVector(1300,0,0),600.f)==1);
     const bool bOk=!HasAnyErrors();

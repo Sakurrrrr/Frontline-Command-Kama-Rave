@@ -1,8 +1,10 @@
 #include "FCOverview.h"
+#include "FCMeadow.h"
 #include "FCBoardCatalogLoader.h"
 #include "CoreGlobals.h"
 #include "FCOverviewMap.h"
 #include "FCMatchHudPresentation.h"
+#include "FCWingHUD.h"
 #include "FCAuthoredMap.h"
 #include "FCBoardEnvironmentWorld.h"
 #include "FCBoardRoadLoader.h"
@@ -254,6 +256,11 @@ void AFCOverviewPawn::Tick(float dt){
     auto down=[PC](FKey k){return PC->IsInputKeyDown(k)?1.:0.;};
     auto pressed=[PC](FKey k){return PC->WasInputKeyJustPressed(k)?1.:0.;};
     auto* GM=GetWorld()->GetAuthGameMode<AFCOverviewGameMode>();
+    if(Env&&GM&&GetNetMode()==NM_Standalone&&GM->IsShilnaScaled()){
+        if(!Meadow)Meadow=MakeShared<FFCMeadow>();
+        Meadow->Update(*this,View.x,View.y,View.distance,GetWorld()->GetTimeSeconds(),
+            [GM](double X,double Y,double& Z){return GM->SampleShilnaTerrain(X,Y,Z);});
+    }
     const bool bShilnaCompact=Env||(GM&&GM->IsShilnaCompact());
     const auto D=FCAuthoredMap::Desc();
     const auto Board=bShilnaCompact?FCOverviewMap::Extents{D.X,D.Y}:FCOverviewMap::Standard;
@@ -359,7 +366,7 @@ void AFCOverviewPawn::Tick(float dt){
     if(!InShop&&pressed(bRustPitch?EKeys::K:EKeys::H))bShowHelp=!bShowHelp;
     UFCFullPortRosterComponent* Roster=GM?GM->GetFullPortRoster():nullptr;
     const bool bRoster=Roster&&Roster->IsScenarioActive();
-    if(bRustPitch&&bRoster){
+    if(bRoster){
         WheelDetailPoll-=FMath::Max(0.f,dt);
         if(WheelDetailPoll<=0.f){
             WheelDetailPoll=.20f;
@@ -855,6 +862,16 @@ void AFCOverviewHUD::DrawHUD(){
             const FString Action=G->CanConfirmSoloReady()?TEXT("Готов [Enter]"):G->CanCycleSoloSpeed()?FString(TEXT("Скорость "))+G->SoloSpeedLabel():FString();
             const FString Hint=!inspect.IsEmpty()?inspect:Deploy?FString(TEXT("Ctrl + ЛКМ: поставить в своей зоне")):FString(FCMatchHudPresentation::MoveHelp());
             FCMatchHudPresentation::DrawRail(*this,W,H,false,P->IsHelpVisible(),G->IsSoloShopAvailable(),Hint,Action);
+            if(auto* Nav=Cast<AFCLocalNavigationController>(PC);Nav&&Nav->AllowsSoloBoardCamera()&&!P->IsHelpVisible()&&G->IsSoloShopAvailable()){
+                if(!Nav->WingHUD)Nav->WingHUD=MakeShared<FFCWingHUD>();
+                FCWing::Summary StripData;
+                if(G->ReadyAircraftTotal())for(int K=0;K<FCWing::Capacity;++K)StripData.Stock(K,G->ReadyAircraft(K));
+                if(const auto* R=G->GetFullPortRoster())for(const auto* Unit:R->GetSelectedUnits())
+                    StripData.Unit(Unit->GetUnitId(),Unit->GetBoardCardId(),Unit->IsFieldDepot(),Unit->GetCombatHP(),Unit->GetMaxCombatHP());
+                float SX=-1,SY=-1;PC->GetMousePosition(SX,SY);
+                Nav->WingHUD->Draw(*this,W,H,G->ReserveGroup(),!Deploy,SX,SY,GetWorld()->GetTimeSeconds(),StripData,
+                    [G](int K){return G->GetSoloShopCardLabel(K);});
+            }
         }
     }else{
     DrawRect(FLinearColor(.025f,.033f,.045f,.84f),12,12,w,inspect.IsEmpty()?34.f:60.f);
@@ -1438,7 +1455,7 @@ bool AFCOverviewGameMode::PrepareSoloTreasury(FCSoloTreasury::State& Candidate)
     const auto Second=FCSoloTreasury::FullRosterFromCatalog(Cards,HQ,FCMatch::RivalGroup(ParityConfig.GetValue()));
     if(!First||!Second||!Candidate.SetUp(ParityConfig->StartingReserve,*First,*Second,true))return false;
     std::vector<int> FirstPlaced,SecondPlaced;
-    int32 FirstHQ=0,SecondHQ=0;
+    int32 FirstHQ=0,SecondHQ=0,FirstFOB=0,SecondFOB=0;
     for(const auto* Unit:FullPortRoster->GetSideUnits(EFCFullPortSide::Player))
     {
         if(!IsValid(Unit))continue;
@@ -1450,7 +1467,7 @@ bool AFCOverviewGameMode::PrepareSoloTreasury(FCSoloTreasury::State& Candidate)
             if(!FCInfantryTransportCatalog::IsCarrierLocal(Local)||Unit->GetBoardCardGroup()!=ParityConfig->DeckGroup)return false;
             continue;
         }
-        if(Local==48)++FirstHQ;else FirstPlaced.push_back(Local);
+        if(Unit->IsFieldDepot()&&Local==FCFieldOrders::Depot)++FirstFOB;else if(Local==48)++FirstHQ;else FirstPlaced.push_back(Local);
     }
     for(const auto* Unit:FullPortRoster->GetSideUnits(EFCFullPortSide::Opponent))
     {
@@ -1463,11 +1480,12 @@ bool AFCOverviewGameMode::PrepareSoloTreasury(FCSoloTreasury::State& Candidate)
             if(!FCInfantryTransportCatalog::IsCarrierLocal(Local)||Unit->GetBoardCardGroup()!=FCMatch::RivalGroup(ParityConfig.GetValue()))return false;
             continue;
         }
-        if(Local==48)++SecondHQ;else SecondPlaced.push_back(Local);
+        if(Unit->IsFieldDepot()&&Local==FCFieldOrders::Depot)++SecondFOB;else if(Local==48)++SecondHQ;else SecondPlaced.push_back(Local);
     }
-    if(FirstHQ!=1||SecondHQ!=1||!Candidate.OpeningPlacedOrders(FirstPlaced,SecondPlaced,[]{return true;},true))return false;
+    if(FirstFOB!=1||SecondFOB!=1||FirstHQ!=1||SecondHQ!=1||!FirstPlaced.empty()||!SecondPlaced.empty()||!Candidate.OpeningPlacedOrders(FirstPlaced,SecondPlaced,[]{return true;},true))return false;
     const auto Committed=SelectedDeck.Observed();
     if(!Committed||FCMenu::Validate(Committed->Items)!=FCMenu::Reject::None)return false;
+    SoloAirfield={};bRivalDeployed=false;
     SoloShopCards=Committed->Items;
     SoloShopLabels.Reset();
     for(const auto& Row:Cards.Rows)
@@ -1573,6 +1591,25 @@ bool AFCOverviewGameMode::CanConfirmSoloReady() const
         Rules&&Rules->IsParityReady()&&Rules->ObjectiveCount==GetExpectedFullPortObjectiveCount()
         &&GetRegisteredFullPortObjectiveCount()==GetExpectedFullPortObjectiveCount();
 }
+// Purchase on confirmation while still in setup. The normal Ready pass registers each token once.
+void AFCOverviewGameMode::BuyRivalOpening()
+{
+    if(bRivalDeployed||!IsSoloDeploymentPhase()||!FullPortRoster)return;
+    bRivalDeployed=true;
+    const auto Catalog=FCRustSoloDefaults::Make();
+    const int32 Group=FCMatch::RivalGroup(ParityConfig.GetValue());
+    constexpr auto Opponent=EFCFullPortSide::Opponent;
+    int32 Bought=0;
+    for(int32 Local:Catalog.Rows[Group][1]){
+        if(FCFieldOrders::Plane(Local))continue;
+        if(SoloTreasury.Purchase(FCSoloTreasury::Side::Second,Local,[&](){
+            const int32 Carrier=FCInfantryTransportCatalog::DefaultCarrierLocal(Local);
+            if(Carrier!=INDEX_NONE)return DeploySoloIncludedPair(Group,Local,Carrier,Opponent,Bought%3,false,[](AFCFullPortUnit*){return true;});
+            return IsValid(FullPortRoster->DeployPurchasedCard(Group,Local,Opponent,Bought%3));
+        })&&++Bought>=6)break;
+    }
+    UE_LOG(LogTemp,Display,TEXT("FC_FIELD_OPENING purchased_ai=%d"),Bought);
+}
 bool AFCOverviewGameMode::ConfirmSelectedReady()
 {
     return ConfirmSelectedReadyWithSession(UFCMatchSession::Find(this));
@@ -1589,6 +1626,7 @@ bool AFCOverviewGameMode::ConfirmSelectedReadyWithSession(UFCMatchSession* Sessi
         return false;
     }
     SoloClock.Reset();
+    BuyRivalOpening();
     if(!bSoloTreasuryReady||!Rules->StartMatch())return false;
     const auto Players=FullPortRoster->GetSideUnits(EFCFullPortSide::Player);
     const auto Others=FullPortRoster->GetSideUnits(EFCFullPortSide::Opponent);
@@ -1628,6 +1666,7 @@ bool AFCOverviewGameMode::DeploySelectedReserve()
     if(!ParityConfig.IsSet()||!Rules->IsMatchRunning()||!FullPortRoster||!SelectedDeck.Peek())return false;
     if(bFullPortPaused)return false;
     const int32 Local=*SelectedDeck.Peek();
+    if(FCFieldOrders::Plane(Local))return PurchaseSoloShopCard(Local);
     const bool Captured=UsesCapturedShilnaEntrances();
     const int32 Entry=Captured?GetChosenShilnaReinforcementEntry(true):INDEX_NONE;
     if(Captured&&Entry==INDEX_NONE)return false;
@@ -1672,7 +1711,7 @@ std::optional<FCSoloShop::View> AFCOverviewGameMode::GetSoloShopView() const
     auto View=FCSoloShop::Make(SoloTreasury,FCSoloTreasury::Side::First,SoloShopCards);
     if(View&&UsesCapturedShilnaEntrances()&&GetChosenShilnaReinforcementEntry(false)==INDEX_NONE)
     {
-        const auto Block=[](FCSoloShop::Tile& T){if(T.BuyEnabled){T.BuyEnabled=false;T.Reason=FCSoloShop::Block::NotNow;}};
+        const auto Block=[](FCSoloShop::Tile& T){if(T.BuyEnabled&&!FCFieldOrders::Plane(T.Card)){T.BuyEnabled=false;T.Reason=FCSoloShop::Block::NotNow;}};
         for(auto& Category:View->Categories)for(auto& T:Category)Block(T);
         if(View->Headquarters)Block(*View->Headquarters);
     }
@@ -1683,7 +1722,7 @@ std::optional<FCSoloShop::Tile> AFCOverviewGameMode::GetSoloShopTile(int32 Local
     if(!IsSoloShopAvailable()||!FCSoloTreasury::RosterCard(Local))return {};
     if(Local!=48&&std::find(SoloShopCards.begin(),SoloShopCards.end(),Local)==SoloShopCards.end())return {};
     auto Item=FCSoloShop::Observe(SoloTreasury,FCSoloTreasury::Side::First,Local);
-    if(Item.BuyEnabled&&UsesCapturedShilnaEntrances()&&GetChosenShilnaReinforcementEntry(false)==INDEX_NONE)
+    if(Item.BuyEnabled&&!FCFieldOrders::Plane(Local)&&UsesCapturedShilnaEntrances()&&GetChosenShilnaReinforcementEntry(false)==INDEX_NONE)
     {Item.BuyEnabled=false;Item.Reason=FCSoloShop::Block::NotNow;}
     return Item.Price>0?std::optional<FCSoloShop::Tile>(Item):std::nullopt;
 }
@@ -1698,7 +1737,7 @@ int32 AFCOverviewGameMode::GetSoloShopBalance() const
 }
 FString AFCOverviewGameMode::GetSoloShopCardLabel(int32 Local) const
 {
-    if(Local==48)return TEXT("Штабная фигура");
+    if(Local==48)return TEXT("КШМ");
     if(const FString* Label=SoloShopLabels.Find(Local))return *Label;
     return FString::Printf(TEXT("#%d"),Local);
 }
@@ -1765,7 +1804,7 @@ bool AFCOverviewGameMode::DeploySoloIncludedPair(int32 Group,int32 Rider,int32 C
        !IsSoloIncludedCarrierAvailable(Shelf,Rider,Carrier))return false;
     if(bCapturedEntry&&!CanUseShilnaReinforcementEntry(Side,Entry))return false;
     const bool bSetup=Rules->IsParityReady();
-    if((bSetup&&!bPlayer)||(!bSetup&&!Rules->IsMatchRunning()))return false;
+    if(!bSetup&&!Rules->IsMatchRunning())return false;
     const bool Amber=bPlayer==(ParityConfig->Human==FCMatch::Side::Amber);
     const auto Team=Amber?EFCObjectiveSide::Amber:EFCObjectiveSide::Teal;
     AFCFullPortUnit* RiderActor=nullptr;
@@ -1811,12 +1850,27 @@ bool AFCOverviewGameMode::PurchaseSoloInfantryBundle(int32 Rider,int32 Carrier)
     return Bought;
 }
 
+bool AFCOverviewGameMode::LaunchAircraft(int32 Id)
+{
+    if(!IsSoloShopAvailable()||!FullPortRoster||!Rules->IsMatchRunning())return false;
+    return SoloAirfield.Launch(Id,true,[&]{
+        for(int32 Lane:{1,0,2}){
+            auto* Jet=FullPortRoster->DeployPurchasedCard(ReserveGroup(),Id,EFCFullPortSide::Player,Lane);
+            if(!Jet)continue;
+            const auto Team=ParityConfig->Human==FCMatch::Side::Amber?EFCObjectiveSide::Amber:EFCObjectiveSide::Teal;
+            if(RegisterBoardToken(Jet,Team))return true;
+            Jet->Destroy();return false;
+        }
+        return false;
+    });
+}
 bool AFCOverviewGameMode::PurchaseSoloShopCard(int32 Local)
 {
     if(FCInfantryTransportCatalog::DefaultCarrierLocal(Local)!=INDEX_NONE)return PurchaseSoloInfantryBundle(Local);
     if(!FullPortRoster)return false;
     const auto Item=GetSoloShopTile(Local);
     if(!Item||!Item->BuyEnabled)return false;
+    if(FCFieldOrders::Plane(Local))return SoloAirfield.Order(SoloTreasury,Local);
     const bool Captured=UsesCapturedShilnaEntrances();
     const int32 Entry=Captured?GetChosenShilnaReinforcementEntry(true):SoloReserveEntry;
     if(Entry==INDEX_NONE)return false;

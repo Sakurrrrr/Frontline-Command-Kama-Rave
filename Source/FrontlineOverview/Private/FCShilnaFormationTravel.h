@@ -26,7 +26,7 @@ inline bool SlotFree(Point Candidate,const std::vector<Point>& Claimed,double Bo
 inline Point ApproachOrigin(Point Current, const Queue& Orders, bool bAppend)
 {
     return bAppend && Orders.Count && Orders.Count <= Orders.Items.size()
-        ? Orders.Items[Orders.Count - 1].Pos : Current;
+        ? Orders.Destination().Pos : Current;
 }
 
 inline void MatchLarge(const std::vector<Point>& From,const std::vector<Point>& Slots,

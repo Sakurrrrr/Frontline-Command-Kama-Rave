@@ -4,6 +4,8 @@
 #include "GameFramework/Actor.h"
 #include "UObject/SoftObjectPtr.h"
 #include "FCFullPortOrders.h"
+#include "FCFlight.h"
+#include "FCUnitMotion.h"
 #include "FCRustCosmeticMotion.h"
 #include "FCBoardTravelArt.h"
 #include "FCShilnaFootMotion.h"
@@ -51,6 +53,8 @@ public:
     {
         if(BoardCardId==INDEX_NONE){BoardCardId=LocalId;BoardCardGroup=Group;InitializeBoardCombat();}
     }
+    void ConfigureFieldDepot();
+    bool IsFieldDepot() const { return bFieldDepot; }
     int32 GetBoardCardId() const { return BoardCardId; }
     int32 GetBoardCardGroup() const { return BoardCardGroup; }
     bool IsIncludedTransportCompanion() const { return bIncludedTransportCompanion; }
@@ -70,7 +74,7 @@ public:
     TOptional<FVector> GetCombatPresentationSocket() const; // Cosmetic only; never used by damage/targeting.
     int32 GetCosmeticInfantryCount() const { return CosmeticSquadCount; } // Rendered people, not a gameplay stat.
     int32 GetNativeDecorativeWheelCount() const { return DecorativeWheels.Num(); }
-    bool HasCameraDependentArt() const { return DecorativeWheels.Num()>0 || ShilnaDriveWheels.Num()>0 || CosmeticSquadCount>0; }
+    bool HasCameraDependentArt() const { return CascadeSlot>=0 || DecorativeWheels.Num()>0 || ShilnaDriveWheels.Num()>0 || CosmeticSquadCount>0; }
     void ApplyDecorativeDetailFromView(double Distance,bool bReduced);
     FVector GetSelectionAnchor() const;
     FTransform GetDeploymentMeshTransform(const UStaticMeshComponent& Component) const;
@@ -84,9 +88,15 @@ public:
     int32 GetMaxCombatHP() const { return BoardHealth.DisplayMax(); }
     int32 GetCombatArmor() const { return BoardHealth.ArmorPct; }
     TOptional<FVector2D> GetCombatPresentationDirection() const;
+    // Visual-only events. LAN puppets are driven externally and must stay unticked.
+    void PlayUnitAction(bool bService,bool bHasAim,double YawRadians);
+    void PlayUnitHit();
     uint32 GetCombatPresentationPulse() const { return BoardCombatPulse; }
 private:
+    bool bFieldDepot=false;
     friend class UFCFullPortRosterComponent;
+    friend class UFCShilnaCombatPresentationSubsystem;
+    double NextTrail=0.,TrailDistance=0.;
 #if !UE_BUILD_SHIPPING
     friend class FFCShilnaCombatLiveProof;
 #endif
@@ -115,6 +125,9 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RingColor;
     FCFullPortOrder::Queue Moves;
     FCShilnaDrivingRecovery::State DriveRecovery;
+    FCFlight::Orbit FlightCircle{};
+    int32 FlightRole=INDEX_NONE;
+    double FlightBank=0.;
     FCFullPortOrder::Bounds DriveBounds; double DriveTrafficRetry=0.,DriveTrafficLook=0.,DriveTrafficFollow=0.,DriveConvoyWait=0.;
     double DriveHeadingRadians=0.; // Game-state heading, independent of decorative model pose.
     FCRustCosmeticMotion::BlendState VisualMotion;
@@ -159,16 +172,26 @@ private:
     FCShilnaVehicleMotion::Drive ShilnaDrive;
     FCShilnaGroundVehiclePacing::Ramp ShilnaGroundVehicleRamp;
     FCShilnaVehicleMotion::Swivel ShilnaSwivel;
+    FCUnitMotion::State UnitMotion{};
+    double MotionSize=0.;
+    int32 MotionClass=INDEX_NONE;
+    FVector SwivelRest=FVector::ZeroVector;
     FVector ShilnaSocket=FVector::ZeroVector;
     double ShilnaDriveLength=0.;
     bool bShilnaFieldVehicle=false,bShilnaTracked=false,bShilnaDriveDetailed=false;
+    int32 CascadeSlot=INDEX_NONE;
+    bool bCascadeReady=false;
+    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> CascadeBarrel;
+    FVector BarrelRest=FVector::ZeroVector;
+    FVector RotorHub=FVector::ZeroVector;
+    void TryCascadeArt(double Distance,bool bReduced);
     void ResetShilnaVehicleArt();
     bool ApplyShilnaVehicleParts(int32 Slot,const FBox& FullBounds);
     void ApplyShilnaVehicleDetail(double Distance,bool bReduced);
     void AdvanceShilnaVehicleWheels(const FCShilnaVehicleMotion::Pose& Pose);
     void AdvanceShilnaSwivel(double Frame);
     bool HasVisualSettle() const;
-    bool HasAmbientArtMotion() const { return bRustFootPartsLoaded||bRustRotorPartsLoaded||CosmeticFloatKind!=INDEX_NONE; }
+    bool HasAmbientArtMotion() const { return FlightRole!=INDEX_NONE||bRustFootPartsLoaded||bRustRotorPartsLoaded||CosmeticFloatKind!=INDEX_NONE; }
     void AdvanceVisualFacing(float Dt,bool bMoving,bool bPaceVehicle=false);
     FString RustVisualPath;
     int32 BoardCardId=INDEX_NONE,BoardCardGroup=INDEX_NONE;
@@ -222,6 +245,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="Frontline|Units") void HaltSelection();
     UFUNCTION(BlueprintCallable, Category="Frontline|Units") void SelectAllPlayerUnits();
     UFUNCTION(BlueprintCallable, Category="Frontline|Units") void ClearSelection();
+    void FilterSelection(int32 Key,int32 Lowest,bool bSubtract,bool bWeakest);
     UFUNCTION(BlueprintCallable, Category="Frontline|Units") void StoreControlGroup(int32 Slot);
     UFUNCTION(BlueprintCallable, Category="Frontline|Units") void RecallControlGroup(int32 Slot);
     void BeginViewportSelection(FVector2D Position);

@@ -135,7 +135,7 @@ bool SameQueues(const TMap<int32, FQueue>& A, const TMap<int32, FQueue>& B)
     for (const auto& Pair : A)
     {
         const auto* Other = B.Find(Pair.Key);
-        if (!Other || Pair.Value.Count != Other->Count) return false;
+        if (!Other || Pair.Value.Count != Other->Count || Pair.Value.Following != Other->Following) return false;
         for (std::size_t I = 0; I < Pair.Value.Count; ++I)
         {
             const auto& Item = Pair.Value.Items[I];
@@ -225,7 +225,7 @@ void FFCFullPortSkirmishAI::AdvanceWithConfig(double DeltaSeconds,UFCFullPortRos
     TMap<int32, int32> Retain;
     for (auto* Unit : Units)
     {
-        if (!IsValid(Unit) || Unit->GetSide() != AIRole || Unit->GetUnitId() <= 0) continue;
+        if (!IsValid(Unit) || Unit->IsFieldDepot() || Unit->GetSide() != AIRole || Unit->GetUnitId() <= 0) continue;
         const int32 Id = Unit->GetUnitId();
         ById.Add(Id, TWeakObjectPtr<AFCFullPortUnit>(Unit));
         const int32* Existing = ActiveAssignments.Find(Id);

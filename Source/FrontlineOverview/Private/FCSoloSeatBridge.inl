@@ -44,7 +44,7 @@ void UFCFullPortRosterComponent::ApplySeatEvents(const FCSoloTokenSeats::Events&
         {
             // Chase only the position, through the existing move queue. Do not reset a stable route each poll.
             const auto& Q=U->GetMoveQueue();
-            const bool Same=Q.Count>0 && (FVector2D(Q.Items[Q.Count-1].Pos.X,Q.Items[Q.Count-1].Pos.Y)-To).SizeSquared()<1.;
+            const bool Same=Q.Count>0 && (FVector2D(Q.Destination().Pos.X,Q.Destination().Pos.Y)-To).SizeSquared()<1.;
             if(!Same && !U->IsMovementBlocked())U->IssueMove(To,FCFullPortOrder::Pace::Move,false,MoveArea);
             continue;
         }

@@ -374,7 +374,7 @@ private:
         SlotBar->AddSlot().FillWidth(1.f).HAlign(HAlign_Right).VAlign(VAlign_Center)[SNew(STextBlock).ColorAndOpacity(Green).Text_Lambda([this](){return T(FString::Printf(TEXT("%d / 40 карт     •     %d / 60 очков"),static_cast<int>(E->Draft.size()),FCMenu::GetDeckPoints(E->Draft)));})];
         auto D=SNew(SVerticalBox)
          +SVerticalBox::Slot().AutoHeight()[SlotBar]
-         +SVerticalBox::Slot().AutoHeight().Padding(3,4)[Label(TEXT("Первые шесть номеров входят в стартовый состав. Свободные ячейки общие для всех категорий: нажми +, чтобы подобрать карту."),Muted,9)]
+         +SVerticalBox::Slot().AutoHeight().Padding(3,4)[Label(TEXT("На старте доступны КШМ и FOB. Клавиши 1–6 ускоряют покупку первых шести карт."),Muted,9)]
          +SVerticalBox::Slot().FillHeight(1.f)[SNew(SHorizontalBox)
             +SHorizontalBox::Slot().FillWidth(.77f).Padding(0,0,6,0)[SNew(SScrollBox)+SScrollBox::Slot()[SAssignNew(Rows,SVerticalBox)]]
             +SHorizontalBox::Slot().FillWidth(.23f)[Frame(SNew(SScrollBox)+SScrollBox::Slot()[SAssignNew(Brief,SVerticalBox)],Surface,FMargin(11))]];
@@ -395,7 +395,7 @@ private:
         if(!Problem.IsEmpty()){auto Error=Label(Problem,Gold,10,true);Error->SetAutoWrapText(true);Brief->AddSlot().AutoHeight()[Error];return;}
         if(I<0)return;
         const auto* C=Find(FCDeckWorkshopRules::GlobalId(E->Group,E->Draft[I]));if(!C)return;const int R=ClassOf(*C);
-        Brief->AddSlot().AutoHeight()[Label(I<FCMenu::StandardOpeningSize?TEXT("ВЫБРАНО  /  СТАРТОВЫЙ СОСТАВ"):TEXT("ВЫБРАНО  /  РЕЗЕРВ"),RoleColors[R],9,true)];
+        Brief->AddSlot().AutoHeight()[Label(I<FCMenu::StandardOpeningSize?TEXT("ВЫБРАНО  /  БЫСТРАЯ ПОКУПКА"):TEXT("ВЫБРАНО  /  РЕЗЕРВ"),RoleColors[R],9,true)];
         Brief->AddSlot().AutoHeight().Padding(0,5)[Frame(ModelArt(*C,105.f),ArtBack,FMargin(4))];
         auto Title=Label(C->Label,White,14,true);Title->SetAutoWrapText(true);
         Brief->AddSlot().AutoHeight()[Title];
@@ -403,7 +403,7 @@ private:
         if(FCExpanded::Added(C->Id)){auto Source=Label(SharedSource(*C),Muted,9);Source->SetAutoWrapText(true);Brief->AddSlot().AutoHeight()[Source];}
         if(!HasModelPackage(*C))Brief->AddSlot().AutoHeight()[Label(TEXT("Пакет модели не найден"),Gold,9,true)];
         Brief->AddSlot().AutoHeight()[Label(FString::Printf(TEXT("Цена %d    •    Запас ×%d    •    %d очк."),C->Price,C->Stock,FCMenu::CardPoints(C->Local)),Muted,10)];
-        Brief->AddSlot().AutoHeight().Padding(0,15,0,4)[Label(TEXT("СТАРТОВАЯ ШЕСТЁРКА"),Green,9,true)];
+        Brief->AddSlot().AutoHeight().Padding(0,15,0,4)[Label(TEXT("БЫСТРАЯ ПОКУПКА  /  1–6"),Green,9,true)];
         for(int J=0;J<FMath::Min(N,int(FCMenu::StandardOpeningSize));++J){
             auto* CardInfo=Find(FCDeckWorkshopRules::GlobalId(E->Group,E->Draft[J]));if(!CardInfo)continue;
             auto L=Label(FString::Printf(TEXT("%02d   %s"),J+1,*CardInfo->Label),I==J?White:Muted,9,I==J);L->SetOverflowPolicy(ETextOverflowPolicy::Ellipsis);

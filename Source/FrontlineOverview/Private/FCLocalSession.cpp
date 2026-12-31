@@ -1,10 +1,15 @@
 ﻿#include "FCLocalSession.h"
+#include "FCReserveArt.h"
+#include "UObject/StrongObjectPtr.h"
+#include "Widgets/Images/SImage.h"
+#include "Styling/CoreStyle.h"
 #include "FCMatchLaunch.h"
 #include "FCFullPortUnits.h"
 #include "FCOverviewMap.h"
 #include "FCAuthoredMap.h"
 #include "FCShilnaLanHudLayout.h"
 #include "FCOverview.h"
+#include "FCWingHUD.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"
@@ -291,7 +296,7 @@ namespace
             const int32 Slot=SoloQuickSlot(Event.GetKey());
             if(Slot!=INDEX_NONE&&!Event.IsRepeat()&&!Event.IsControlDown()&&!Event.IsAltDown()&&!Event.IsShiftDown())
             {
-                if(auto* Game=Mode())Game->PurchaseSoloQuickSlot(Slot);
+                if(auto* Game=Mode()){Game->PurchaseSoloQuickSlot(Slot);if(Hangar)Rebuild();}
                 return FReply::Handled();
             }
             return FReply::Unhandled();
@@ -299,6 +304,14 @@ namespace
         void Construct(const FArguments& P)
         {
             Owner=P._Controller;
+            Atlas.Reset(FCReserveArt::Load());
+            if(Atlas.IsValid()){
+                Brushes.SetNum(FCWorkshopFacts::TileCount);
+                for(int32 I=0;I<Brushes.Num();++I){
+                    auto& B=Brushes[I];B.DrawAs=ESlateBrushDrawType::Image;B.SetResourceObject(Atlas.Get());
+                    B.ImageSize=FVector2D(112,64);B.SetUVRegion(FCReserveArt::Region(I));
+                }
+            }
             // Preserve a pan or modifier that was already held before opening the shop.
             if(Owner.IsValid())for(const auto& B:CameraBindings)if(Owner->IsInputKeyDown(*B.Native))Input.Set(B.Camera,true,true);
             if(const auto* Game=Mode())if(const auto Shop=Game->GetSoloShopView())
@@ -316,8 +329,8 @@ namespace
                     SNew(SButton).HAlign(HAlign_Center)
                     .Text(FText::Format(LOCTEXT("ReserveCategoryCount","{0} {1}"),Labels[I],FText::AsNumber(Counts[I])))
                     .IsEnabled(Counts[I]>0)
-                    .ButtonColorAndOpacity_Lambda([this,I](){return FSlateColor(I==Category?FLinearColor(.35f,.86f,.67f,1.f):FLinearColor::White);})
-                    .OnClicked_Lambda([this,I](){ClearCarrierChoice();Category=I;if(Owner.IsValid())Owner->SetPreferredShopTab(I);Rebuild();return FReply::Handled();})
+                    .ButtonColorAndOpacity_Lambda([this,I](){return FSlateColor(!Hangar&&I==Category?FLinearColor(.60f,.84f,.37f):FLinearColor(.22f,.33f,.30f));})
+                    .OnClicked_Lambda([this,I](){ClearCarrierChoice();Hangar=false;Notice=FText::GetEmpty();Category=I;if(Owner.IsValid())Owner->SetPreferredShopTab(I);Rebuild();return FReply::Handled();})
                 ];
             const auto Entries=SNew(SFCReserveEntryPicker)
                 .CanChoose_Lambda([this](){const auto* Game=Mode();return Game&&Game->IsSoloShopAvailable();})
@@ -327,7 +340,7 @@ namespace
                 .EntryOpen([this](int32 I){const auto* Game=Mode();return Game&&Game->CanSetSoloReserveEntry(I);})
                 .OnPick_Lambda([this](int32 Entry){if(auto* Game=Mode())Game->SetSoloReserveEntry(Entry);});
             ChildSlot.HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(16)
-            [SAssignNew(Panel,SBox).WidthOverride(680.f)
+            [SAssignNew(Panel,SBox).WidthOverride(760.f)
               [SNew(SBorder).Padding(12).BorderBackgroundColor(FLinearColor(.025f,.039f,.046f,.96f))
                 [SNew(SVerticalBox)
                   +SVerticalBox::Slot().AutoHeight().Padding(2)
@@ -337,15 +350,23 @@ namespace
                         return FText::Format(LOCTEXT("ReserveHeader","Резерв колоды. Очки: {0} (+{1}/с)"),
                             FText::AsNumber(Game?Game->GetSoloShopBalance():0),FText::AsNumber(Game?Game->GetSoloShopIncome():0));
                     })]
+                  +SVerticalBox::Slot().AutoHeight().Padding(2)
+                  [SNew(SButton).HAlign(HAlign_Center)
+                    .ButtonColorAndOpacity_Lambda([this](){return FSlateColor(Hangar?FLinearColor(.70f,.89f,.44f):FLinearColor(.25f,.48f,.50f));})
+                    .Text_Lambda([this](){
+                        const auto* G=Mode();
+                        return FText::FromString(FString::Printf(TEXT("АЭРОДРОМ   /   готово %d     %s"),G?G->ReadyAircraftTotal():0,
+                            Hangar?TEXT("•   вернуться в резерв"):TEXT("•   открыть панель вылета")));})
+                    .OnClicked_Lambda([this](){ClearCarrierChoice();Hangar=!Hangar;Notice=FText::GetEmpty();Rebuild();return FReply::Handled();})]
                   +SVerticalBox::Slot().AutoHeight()[Tabs]
-                  +SVerticalBox::Slot().AutoHeight()[Entries]
+                  +SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility_Lambda([this](){return Hangar?EVisibility::Collapsed:EVisibility::Visible;})[Entries]]
                   +SVerticalBox::Slot().AutoHeight().Padding(2)
                   [
-                    SNew(SButton).HAlign(HAlign_Left)
+                    SNew(SButton).HAlign(HAlign_Left).Visibility_Lambda([this](){return Hangar?EVisibility::Collapsed:EVisibility::Visible;})
                     .Text_Lambda([this]()
                     {
                         const auto HQ=Current(48);
-                        return HQ?FText::Format(LOCTEXT("ReserveHqLiveCounts","Штабная фигура: {0} очков | в наличии: {1}/{2}"),
+                        return HQ?FText::Format(LOCTEXT("ReserveHqLiveCounts","КШМ    •    {0} очков | в наличии: {1}/{2}"),
                             FText::AsNumber(HQ->Price),FText::AsNumber(HQ->Stock),FText::AsNumber(HQ->InitialStock)):LOCTEXT("ReserveHqUnavailable","Штабная фигура недоступна.");
                     })
                     .ToolTipText_Lambda([this](){const auto HQ=Current(48);return HQ?SoloCardAvailability(*HQ):FText::GetEmpty();})
@@ -354,13 +375,13 @@ namespace
                     {
                         auto* GameMode=Mode();
                         Notice=GameMode&&GameMode->PurchaseSoloShopCard(48)
-                            ?LOCTEXT("ReserveHqBought","Штабная фигура появилась.")
+                            ?LOCTEXT("ReserveHqBought","КШМ прибыла.")
                             :LOCTEXT("ReserveHqFailed","Место недоступно. Очки не списаны.");
                         return FReply::Handled();
                     })
                   ]
                   +SVerticalBox::Slot().AutoHeight()
-                  [SNew(SBox).MaxDesiredHeight_Lambda([this](){return FOptionalSize(PendingInfantry==INDEX_NONE?350.f:225.f);})
+                  [SNew(SBox).MaxDesiredHeight_Lambda([this](){return FOptionalSize(PendingInfantry==INDEX_NONE?283.f:139.f);})
                     [SNew(SScrollBox)+SScrollBox::Slot()
                       [SAssignNew(Grid,SUniformGridPanel).SlotPadding(FMargin(3.f))]]]
                   +SVerticalBox::Slot().AutoHeight().Padding(2)
@@ -403,6 +424,9 @@ namespace
         TSharedPtr<SBox> Panel;
         TSharedPtr<SUniformGridPanel> Grid;
         int32 Category=0;
+        bool Hangar=false;
+        TStrongObjectPtr<UTexture2D> Atlas;
+        TArray<FSlateBrush> Brushes;
         int32 Counts[FCSoloShop::Tabs]={};
         FText Notice;
         FReply Close(){if(Owner.IsValid())Owner->CloseSoloShop();return FReply::Handled();}
@@ -550,12 +574,54 @@ namespace
             Notice=LOCTEXT("BundleOrderPurchased","Отряд прибыл внутри выбранного транспорта.");
             return FReply::Handled();
         }
+        TSharedRef<SWidget> Face(int32 Id,FString Title,bool Flight)
+        {
+            const int32 Cell=FCWorkshopFacts::ThumbnailTile(Mode()->ReserveGroup(),Id);
+            const auto Picture=SNew(SBox).WidthOverride(154.f).HeightOverride(84.f);
+            if(Brushes.IsValidIndex(Cell))Picture->SetContent(SNew(SImage).Image(&Brushes[Cell]));
+            else Picture->SetContent(SNew(STextBlock).Text(FText::FromString(TEXT("Нет миниатюры"))));
+            return SNew(SBox).WidthOverride(160.f).HeightOverride(126.f)
+            [SNew(SVerticalBox)
+              +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[Picture]
+              +SVerticalBox::Slot().AutoHeight().Padding(3,2)
+              [SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold",10)).ColorAndOpacity(FLinearColor(.93f,.96f,.86f))
+                .Text(FText::FromString(Title)).OverflowPolicy(ETextOverflowPolicy::Ellipsis)]
+              +SVerticalBox::Slot().AutoHeight().Padding(3,0)
+              [SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold",9))
+                .ColorAndOpacity(FLinearColor(.97f,.78f,.36f))
+                .Text_Lambda([this,Id,Flight](){
+                    auto* G=Mode();if(!G)return FText::GetEmpty();
+                    if(Flight)return FText::FromString(FString::Printf(TEXT("%s   ×%d"),G->IsSoloDeploymentPhase()?TEXT("После старта"):TEXT("ВЫЛЕТ"),G->ReadyAircraft(Id)));
+                    const auto T=Current(Id);if(!T)return FText::GetEmpty();
+                    return FText::FromString(FString::Printf(TEXT("%d очк.    ×%d  %s"),T->Price,T->Stock,
+                        WantsCarrierChoice(Id)?TEXT("+ тр-т"):FCFieldOrders::Plane(Id)?TEXT("в ангар"):TEXT("")));
+                })]];
+        }
         void Rebuild()
         {
             if(!Grid)return;
             Grid->ClearChildren();
             const auto* Game=Mode();
             const auto Shop=Game?Game->GetSoloShopView():std::nullopt;
+            if(Hangar&&Shop){
+                int32 Slot=0;
+                for(const auto& Tile:Shop->Categories[7]){
+                    const int32 Id=Tile.Card;
+                    if(!Game->ReadyAircraft(Id))continue;
+                    Grid->AddSlot(Slot%4,Slot/4).HAlign(HAlign_Left)
+                    [SNew(SButton).ContentPadding(3)
+                    .ButtonColorAndOpacity(FLinearColor(.12f,.25f,.24f))
+                    .IsEnabled_Lambda([this,Id](){const auto* G=Mode();return G&&!G->IsSoloDeploymentPhase()&&G->ReadyAircraft(Id)>0;})
+                    .OnClicked_Lambda([this,Id](){
+                        auto* G=Mode();const bool Ok=G&&G->LaunchAircraft(Id);
+                        Notice=FText::FromString(Ok?TEXT("Самолёт вылетел с тыловой площадки."):TEXT("Вылет пока невозможен. Самолёт остаётся в резерве."));
+                        if(Ok)Rebuild();return FReply::Handled();})
+                    [Face(Id,Game->GetSoloShopCardLabel(Id),true)]];
+                    ++Slot;
+                }
+                if(!Slot)Grid->AddSlot(0,0)[SNew(STextBlock).Text(FText::FromString(TEXT("Нет готовых самолётов. Для покупки откройте СМЛ.")))];
+                return;
+            }
             if(!Shop||Shop->Categories[Category].empty())
             {
                 Grid->AddSlot(0,0)[SNew(STextBlock).Text(LOCTEXT("EmptyReserveTab","В этой категории нет карточек колоды."))];
@@ -566,9 +632,9 @@ namespace
             {
                 const int32 Id=Tile.Card;
                 const FString Label=Game->GetSoloShopCardLabel(Id);
-                Grid->AddSlot(Slot%FCSoloShop::Columns,Slot/FCSoloShop::Columns)
+                Grid->AddSlot(Slot%4,Slot/4).HAlign(HAlign_Left)
                 [
-                    SNew(SButton).HAlign(HAlign_Left)
+                    SNew(SButton).ContentPadding(3).ButtonColorAndOpacity(FLinearColor(.095f,.18f,.17f))
                     .ToolTipText_Lambda([this,Id](){
                         if(WantsCarrierChoice(Id))return LOCTEXT("BundleInspectTile","Выбрать транспорт для этого отряда.");
                         const auto Live=Current(Id);return Live?SoloCardAvailability(*Live):FText::GetEmpty();
@@ -582,26 +648,11 @@ namespace
                         ClearCarrierChoice();
                         auto* GameMode=Mode();
                         Notice=GameMode&&GameMode->PurchaseSoloShopCard(Id)
-                            ?LOCTEXT("ReserveBought","Подкрепление прибыло.")
+                            ?(FCFieldOrders::Plane(Id)?FText::FromString(TEXT("Самолёт куплен. Для запуска откройте АЭРОДРОМ.")):LOCTEXT("ReserveBought","Подкрепление прибыло."))
                             :LOCTEXT("ReserveNotBought","Место недоступно. Очки не списаны.");
                         return FReply::Handled();
                     })
-                    [
-                        SNew(STextBlock)
-                        .ColorAndOpacity_Lambda([this,Id](){return SoloReserveInk(Current(Id));})
-                        .Text_Lambda([this,Id,Label]()
-                        {
-                            const auto Live=Current(Id);
-                            if(!Live)return FText::FromString(Label);
-                            if(!WantsCarrierChoice(Id))return SoloReserveCaption(Label,*Live);
-                            const FText Tile=FText::Format(LOCTEXT("BundleTileCaption",
-                                "{0}\nС транспортом: {1} очк. | Осталось: {2}/{3}\nВыбрать транспорт…"),
-                                FText::FromString(Label),FText::AsNumber(Live->Price),
-                                FText::AsNumber(Live->Stock),FText::AsNumber(Live->InitialStock));
-                            return Live->BuyEnabled?Tile:FText::Format(LOCTEXT("BundleTileDisabled",
-                                "{0}\n{1}"),Tile,SoloCardAvailability(*Live));
-                        })
-                    ]
+                    [Face(Id,Label,false)]
                 ];
                 ++Slot;
             }
@@ -654,7 +705,8 @@ namespace
         SLATE_END_ARGS()
         void Construct(const FArguments& P)
         {
-            Owner=P._Controller;bResult=P._Finished;
+            Owner=P._Controller;
+bResult=P._Finished;
             if(bResult)
             {
                 ChildSlot[MakeLocalDebrief(P._Debrief,
@@ -884,6 +936,12 @@ bool AFCLocalNavigationController::InputKey(const FInputKeyEventArgs& Args)
 #if !UE_BUILD_SHIPPING
             bCtrl=FCRevisionSelectionQA::ReadDeploymentCtrl(Args,bCtrl);
 #endif
+            if(WingHUD&&Args.Key==EKeys::RightMouseButton&&Args.Event==IE_Pressed){
+                float SX=0,SY=0;int32 SW=0,SH=0;GetViewportSize(SW,SH);
+                const auto* Camera=Cast<AFCOverviewPawn>(GetPawn());
+                if(Camera&&!Camera->IsHelpVisible()&&GetMousePosition(SX,SY)&&
+                    WingHUD->Strip.Pick(SW,SH,SX,SY,false,false).What!=FCWing::Action::None)return true;
+            }
             if(Args.Key==EKeys::LeftMouseButton)
             {
                 float X=0,Y=0;
@@ -900,6 +958,18 @@ bool AFCLocalNavigationController::InputKey(const FInputKeyEventArgs& Args)
                     {
                         const bool bInspected=!ViewPawn->GetInspection().IsEmpty();
                         const bool Shared=Game->UsesSelectedParity()&&FCAuthoredMap::IsAuthored(Game->GetSoloMap());
+                        if(Shared&&WingHUD&&!ViewPawn->IsHelpVisible()&&Game->IsSoloShopAvailable()){
+                            const auto Picked=WingHUD->Strip.Pick(W,H,X,Y,Args.Event==IE_Pressed,!Game->IsSoloDeploymentPhase());
+                            if(Picked.What==FCWing::Action::Launch){
+                                const bool Sent=Game->LaunchAircraft(Picked.Key);
+                                WingHUD->Feedback(Game->GetSoloShopCardLabel(Picked.Key)+(Sent?TEXT("   /   Вылет выполнен"):TEXT("   /   Вылет недоступен")),GetWorld()->GetTimeSeconds());
+                            }
+                            if(Picked.What==FCWing::Action::Filter){
+                                const bool Subtract=FSlateApplication::IsInitialized()&&FSlateApplication::Get().GetModifierKeys().IsShiftDown();
+                                Roster->FilterSelection(Picked.Key,Picked.Low,Subtract,bCtrl);
+                            }
+                            if(Picked.What!=FCWing::Action::None)return true;
+                        }
                         const auto Ready=Shared?FCShilnaLanHudLayout::ReadyButton(W,H):FCOverviewMap::ReadyHud(W,bInspected);
                         const auto Reserve=Shared?FCShilnaLanHudLayout::ShopButton(W,H):FCOverviewMap::ReserveHud(W,bInspected);
                         if(Shared&&FCOverviewMap::Contains(FCShilnaLanHudLayout::HelpButton(W,H),X,Y)){ViewPawn->ToggleMatchHelp();return true;}

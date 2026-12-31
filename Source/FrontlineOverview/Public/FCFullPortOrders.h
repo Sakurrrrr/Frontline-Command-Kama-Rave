@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 
 namespace FCFullPortOrder
 {
@@ -20,7 +21,25 @@ struct Queue
     static constexpr std::size_t RoutedCapacity = 64;
     std::array<Waypoint, RoutedCapacity> Items{};
     std::size_t Count = 0;
-    void Clear() { Count = 0; }
+    // Additional complete orders, only when a verified vehicle itinerary
+    // overflows the active window. Copies used by sweeps share immutable plans.
+    // The host still sends the final destination, never the internal geometry.
+    std::shared_ptr<const Queue> Following{};
+    void Clear() { Count = 0; Following.reset(); }
+    const Waypoint& Destination() const
+    {
+        const Queue* Part = this;
+        while (Part->Following) Part = Part->Following.get();
+        return Part->Items[Part->Count - 1];
+    }
+    std::size_t Commands() const
+    {
+        std::size_t N = 0;
+        for (auto Part = this; Part; Part = Part->Following.get())
+            for (std::size_t I=0; I<std::min(Part->Count,Part->Items.size()); ++I)
+                if (Part->Items[I].IsCommandEnd) ++N;
+        return N;
+    }
     void Pop()
     {
         if (!Count) return;

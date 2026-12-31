@@ -25,7 +25,7 @@ const FLinearColor Ink(.03f,.043f,.037f,.96f), Gold(.94f,.73f,.35f,1.f);
 FString BoardPath(bool bAtnya) {return UTF8_TO_TCHAR((bAtnya?FCBoardEnvironment::Atnya:FCBoardEnvironment::Shilna).Package.data());}
 bool RequestTravel(UWorld* W,const FString& P,bool bViewer) {
     if(!W || W->GetNetMode()!=NM_Standalone || !FPackageName::DoesPackageExist(P))return false;
-    const FString Options=bViewer?FString(TEXT("game="))+AFCMapLibraryMode::StaticClass()->GetPathName():FString();
+    const FString Options=bViewer?FString(TEXT("game="))+AFCMapLibraryMode::StaticClass()->GetPathName():FString(TEXT("FCMapLibraryReturn"));
     UGameplayStatics::OpenLevel(W,FName(*P),true,Options);
     return true;
 }
@@ -58,7 +58,7 @@ public:
         Button(TEXT("Шильна"),!At,[this](){if(Owner.IsValid())Owner->SwitchBoard(false);});
         Button(TEXT("Атня"),At,[this](){if(Owner.IsValid())Owner->SwitchBoard(true);});
         Button(TEXT("Общий вид"),false,[this](){if(Owner.IsValid())Owner->Fit();});
-        Button(TEXT("В штаб"),false,[this](){if(Owner.IsValid())Owner->ExitLibrary();});
+        Button(TEXT("К сюжету и картам"),false,[this](){if(Owner.IsValid())Owner->ExitLibrary();});
         const TWeakObjectPtr<AFCMapLibraryController> PC=Owner;
         SetVisibility(EVisibility::Visible);
         ChildSlot[SNew(SOverlay)
@@ -72,7 +72,7 @@ public:
             [SNew(SBorder).Visibility(EVisibility::HitTestInvisible).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(Ink).Padding(FMargin(12,7))
               [SNew(STextBlock).AutoWrapText(true).ColorAndOpacity(FLinearColor::White)
                  .Text_Lambda([PC]() {
-                    return FText::FromString(PC.IsValid()&&!PC->Status.IsEmpty()?PC->Status:FString(TEXT("ЛКМ: сдвиг   ·   ПКМ: вращение   ·   Колесо: масштаб   |   WASD / стрелки: сдвиг   ·   Q/E: поворот   ·   Home: общий вид   ·   Esc: в штаб")));
+                    return FText::FromString(PC.IsValid()&&!PC->Status.IsEmpty()?PC->Status:FString(TEXT("ЛКМ: сдвиг   ·   ПКМ: вращение   ·   Колесо: масштаб   |   WASD / стрелки: сдвиг   ·   Q/E: поворот   ·   Home: общий вид   ·   Esc: к сюжету и картам")));
                  })]]];
     }
     virtual bool SupportsKeyboardFocus() const override{return true;}
@@ -195,7 +195,7 @@ void AFCMapLibraryController::Zoom(double Steps) {
 void AFCMapLibraryController::Travel(const FString& Package,bool bViewer) {
     if(bChangingLevel)return;
     if(RequestTravel(GetWorld(),Package,bViewer)){
-        bChangingLevel=true;Status=bViewer?TEXT("Загружается карта…"):TEXT("Возврат в штаб…");
+        bChangingLevel=true;Status=bViewer?TEXT("Загружается карта…"):TEXT("Возврат к сюжету и картам…");
     }else Status=TEXT("Не удалось открыть карту. Текущий обзор сохранён.");
 }
 void AFCMapLibraryController::SwitchBoard(bool bAtnya) {

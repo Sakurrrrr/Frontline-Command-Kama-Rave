@@ -80,6 +80,8 @@ void UFCFullPortRosterComponent::DrawShilnaUnitPlates(AHUD* HUD,APlayerControlle
             Name=FString(Label.Length(),Label.Get());
         }
         else Name=RoleName(U.GetRole());
+        if(U.IsFieldDepot())Name=TEXT("FOB • Снабжение");
+        else if(U.GetBoardCardId()==48)Name=TEXT("КШМ");
         if(Name.Len()>28)Name=Name.Left(27)+TEXT("\u2026");
         const TCHAR* State=ShilnaUnitPlateStatus(U);
         const TCHAR* AttackHint=TEXT("\u041F\u041A\u041C  /  \u0410\u0422\u0410\u041A\u0410");

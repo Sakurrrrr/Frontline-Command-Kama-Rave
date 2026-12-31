@@ -1,5 +1,9 @@
 #include "FCShilnaCombatPresentation.h"
 #include "Engine/World.h"
+#include "Engine/Texture2D.h"
+#include "Components/StaticMeshComponent.h"
+#include "FCFullPortUnits.h"
+#include "FCMotionFX.h"
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
 #include "FCSoloLabelLayout.h"
@@ -59,6 +63,8 @@ namespace
     }
 }
 
+#include "FCMotionFX.inl"
+
 namespace FCShilnaCombatPresentation
 {
     void Emit(UWorld* World,const FVector& From,const FVector& To,bool bOriginVisible,
@@ -103,17 +109,24 @@ void UFCShilnaCombatPresentationSubsystem::Queue(const FVector& From,const FVect
     if(P.Start)Event.Origin=From;
     if(P.End)Event.Impact=To;
     Cues[WriteIndex]=Event;WriteIndex=CuePolicy::NextSlot(WriteIndex);
-    MostRecentEnd=Event.Born+Lifetime;
+    MostRecentEnd=Event.Born+Lifetime+.45;
 }
 void UFCShilnaCombatPresentationSubsystem::Draw(AHUD* HUD,APlayerController* PC,int32 W,int32 H)
 {
+    DrawWakes(HUD,PC,W,H);
     const double Now=GetWorld()->GetRealTimeSeconds();
     if(Now>MostRecentEnd)return;
+    int32 Budget=128;
+    const auto Glow=[&](FVector2D At,double R,const FLinearColor& Tint,EBlendMode Mode){
+        if(Budget<=0||Tint.A<.012f||R<=.5||At.X<0||At.Y<0||At.X>=W||At.Y>=H||!SoftBrush())return;
+        --Budget;
+        HUD->DrawTexture(Brush.Get(),At.X-R,At.Y-R,2.*R,2.*R,0,0,1,1,Tint,Mode);
+    };
     for(FCue& C:Cues)
     {
         if(!C.Visibility)continue;
         const double EventAge=Now-C.Born;
-        if(EventAge<0.||EventAge>Lifetime){C.Visibility=0;continue;}
+        if(EventAge<0.||EventAge>Lifetime+.45||(C.FirstPresentedAt<0.&&EventAge>Lifetime)){C.Visibility=0;continue;}
         const auto P=CuePolicy::VisibleParts(C.Visibility);
         const auto L=Palette(C.Style);
         const bool bRepair=C.Style==Style::Repair;
@@ -124,6 +137,37 @@ void UFCShilnaCombatPresentationSubsystem::Draw(AHUD* HUD,APlayerController* PC,
         // used to skip the entire origin animation before this cue was even painted.
         // Do not change the event's expiration or gameplay clocks: only the paint phase.
         const double Age=CuePaintAge(Now,C.FirstPresentedAt);
+        const double Px=FMath::Clamp(H/920.,.8,1.5);
+        if(a&&Age<L.Flash){
+            const double F=Age/L.Flash;
+            Glow(A,Px*L.Spark*(1.75+1.6*F),L.Ink.CopyWithNewOpacity(.88*(1.-F)),BLEND_Additive);
+        }
+        if(b&&C.bHit){
+            const double T=Age-(P.Path?L.Transit:0.);
+            if(T>=0.&&T<.52){
+                const double F=T/.52;
+                const double R=L.Spark*Px;
+                if(bRepair){
+                    Glow(B,R*(1.+F*2.),L.Ink.CopyWithNewOpacity(.54*(1.-F)),BLEND_Additive);
+                    for(int32 J=-1;J<=1;++J){
+                        const double Growth=F-.10*FMath::Abs(J);
+                        if(Growth>0.&&Growth<.74)
+                            Accent(HUD,W,H,B+FVector2D(J*R*1.48,-R*Growth*4.),R*.54,L.Ink.CopyWithNewOpacity(.74-Growth),true);
+                    }
+                }else{
+                    const double Fast=FMath::Min(1.,T/.13);
+                    Glow(B,R*(1.8+Fast*2.1),FLinearColor(1.f,.4f,.09f,.82*(1.-Fast)),BLEND_Additive);
+                    Glow(B,R*1.4,FLinearColor(1.f,.94f,.68f,.95*(1.-Fast)),BLEND_Additive);
+                    const double Opacity=(1.-F)*Fast;
+                    const double Drift=FMath::Sin(C.Impact.X*.271+C.Impact.Y*.357);
+                    for(int32 J=0;J<(C.Style==Style::Light?1:3);++J){
+                        const FVector2D Offset(R*(J-1.+Drift)*F*1.55,-R*F*(1.45+.62*J));
+                        Glow(B+Offset,R*(1.+F*2.2),FLinearColor(.16f,.135f,.11f,.52*Opacity),BLEND_Translucent);
+                    }
+                }
+            }
+        }
+        if(Age>=Lifetime)continue;
         if(a&&Age<L.Flash)
             Accent(HUD,W,H,A,L.Spark*(.7+Age/L.Flash),L.Ink.CopyWithNewOpacity(1.-Age/L.Flash),bRepair);
         if(a&&b&&P.Path&&Age<L.Transit)
@@ -141,6 +185,7 @@ void UFCShilnaCombatPresentationSubsystem::Draw(AHUD* HUD,APlayerController* PC,
             if(ToScreen(PC,WorldPath(T),Tip)&&ToScreen(PC,WorldPath(Prev),Tail)){
                 Line(HUD,W,H,Tail,Tip,L.Ink.CopyWithNewOpacity(.28f),L.Width+2.35);
                 Line(HUD,W,H,Tail,Tip,L.Ink,L.Width);
+                Glow(Tip,3.*L.Width,L.Ink.CopyWithNewOpacity(.8),BLEND_Additive);
             }
         }
         // If only the receiver was known at event time, never create a path or a direction;
@@ -150,6 +195,16 @@ void UFCShilnaCombatPresentationSubsystem::Draw(AHUD* HUD,APlayerController* PC,
         {
             const double F=FMath::Clamp((Age-EndAt)/(Lifetime-EndAt),0.,1.);
             Accent(HUD,W,H,B,L.Spark*(.55+1.4*F),L.Ink.CopyWithNewOpacity(.90*(1.-F)),bRepair);
+            if(!bRepair&&F<.83){
+                // Short local fragments. No direction information about a concealed emitter.
+                const int32 Count=C.Style==Style::Heavy?7:4;
+                for(int32 I=0;I<Count;++I){
+                    const double Phase=I*2.4+.7;
+                    const FVector2D Ray(FMath::Cos(Phase),FMath::Sin(Phase));
+                    const FVector2D Tip=B+Ray*(L.Spark*(.4+F*(I%2?3.7:2.6)))+FVector2D(0.,7.*F*F);
+                    Line(HUD,W,H,Tip,Tip-Ray*(L.Spark*.51),L.Ink.CopyWithNewOpacity(.83-F),1.24);
+                }
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 #include "FCFullPortUnits.h"
+#include "FCFieldOrders.h"
 #include "FCMatchMoveInput.h"
 #include "FCPlayerRoutePreview.h"
 #include "FCMatchHudPresentation.h"
@@ -18,6 +19,7 @@
 #include "FCInfantryTransportCatalog.h"
 #include "Templates/UnrealTemplate.h"
 #include "FCLocalSession.h"
+#include "FCWingModel.h"
 #include "FCSoloLabelLayout.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -207,6 +209,7 @@ AFCFullPortUnit* UFCFullPortRosterComponent::CreateConfiguredToken(EFCFullPortSi
     auto* U=W->SpawnActor<AFCFullPortUnit>(AFCFullPortUnit::StaticClass(),FVector(Position.X,Position.Y,PlaneZ+SpawnClearance),FRotator(0,Yaw,0),Params);
     if(!U)return nullptr;
     U->Configure(Id,Side,Role,LoadedRoles[static_cast<int32>(Role)].Get());
+    U->DriveBounds=MoveArea; // Initial idle flight uses the active scenario extents before the first player order.
     if(const auto* Game=Cast<AFCOverviewGameMode>(GetOwner());Game&&Game->IsShilnaScaled())
         U->ConfigureShilnaPresentation(PlaneZ);
     U->SetSimulationPaused(bPaused);
@@ -453,45 +456,26 @@ bool UFCFullPortRosterComponent::StartRosterInternal(FCMatch::RuntimeDeck* Deck,
     const auto InitialSeatActors=SoloSeatActors;
     const int32 GroupSize=FMath::Clamp(TokensPerSide,1,24);
     const int32 AiArtGroup=Deck?(FCMenu::Index(RivalGroup,FCMenu::Groups)?RivalGroup:(Deck->DeckGroup()+1)%FCMenu::Groups):0;
-    const auto Defaults=FCRustSoloDefaults::Make();
-    const auto& RivalOpening=Defaults.Rows[AiArtGroup][1];
     for(int32 Team=0;Team<2;++Team)
     {
         const FVector Origin=Markers[Team]->GetActorLocation();
         const float Yaw=static_cast<float>(Markers[Team]->GetActorRotation().Yaw);
-        const int32 Count=!Deck?GroupSize:Team==0?FMath::Min(GroupSize,Deck->NumReserve()):
-            FMath::Min(GroupSize,static_cast<int32>(RivalOpening.size()));
-        const int32 Total=Count+(Deck?1:0);
+        const int32 Total=Deck?2:GroupSize;
         const auto TeamSide=Team==0?EFCFullPortSide::Player:EFCFullPortSide::Opponent;
         for(int32 I=0;I<Total;++I)
         {
             const auto Dest=FCFullPortOrder::Target(static_cast<size_t>(I),static_cast<size_t>(Total),{Origin.X,Origin.Y},
                 MoveArea,FCFullPortOrder::Pattern::Grid,SlotSpacing);
-            const bool bHQ=Deck&&I==Count;
-            const int32 VisualCard=bHQ?48:Deck&&Team==1?RivalOpening[I]:I;
-            const auto Role=bHQ?EFCFullPortRole::Carrier:static_cast<EFCFullPortRole>(VisualCard%3);
-            const auto Next=Deck&&Team==0&&!bHQ?Deck->Peek():std::optional<int>(VisualCard);
-            const int32 RiderLocal=Next.value_or(INDEX_NONE);
-            const int32 CarrierLocal=Deck&&!bHQ&&W->GetNetMode()==NM_Standalone?
-                FCInfantryTransportCatalog::DefaultCarrierLocal(RiderLocal):INDEX_NONE;
-            AFCFullPortUnit* Unit=nullptr;
-            if(CarrierLocal!=INDEX_NONE)
+            const bool bHQ=Deck&&I==0;
+            const int32 VisualCard=Deck?(bHQ?FCFieldOrders::Command:FCFieldOrders::Depot):I;
+            const auto Role=Deck?EFCFullPortRole::Carrier:static_cast<EFCFullPortRole>(I%3);
+            AFCFullPortUnit* Unit=SpawnToken(TeamSide,Role,ToVector(Dest),Yaw);
+            if(Unit&&Deck)
             {
-                AFCFullPortUnit* Carrier=nullptr;
                 const int32 Group=Team==0?Deck->DeckGroup():AiArtGroup;
-                SpawnReinforcementPairAt(RiderLocal,CarrierLocal,Group,TeamSide,ToVector(Dest),Yaw,{},
-                    [&](AFCFullPortUnit* Rider,AFCFullPortUnit*)
-                    {
-                        return Team!=0||Deck->ConfirmSpawn(RiderLocal,Rider->GetUnitId());
-                    },Unit,Carrier);
-            }
-            else Unit=Deck&&Team==0&&!bHQ?FCMatch::TrySpawnSelectedToken(*Deck,this,ToVector(Dest),Yaw):
-                SpawnToken(TeamSide,Role,ToVector(Dest),Yaw);
-            if(Unit&&CarrierLocal==INDEX_NONE&&Deck&&(bHQ||Team==1))
-            {
-                Unit->BindBoardCard(VisualCard,Team==0?Deck->DeckGroup():AiArtGroup);
-                if(!Unit->ApplyRustUnitAppearance(Team==0?Deck->DeckGroup():AiArtGroup,VisualCard)&&bHQ)
-                    Unit=nullptr; // Roll back the entire provisional roster below.
+                Unit->BindBoardCard(VisualCard,Group);
+                if(!Unit->ApplyRustUnitAppearance(Group,VisualCard))Unit=nullptr;
+                else if(!bHQ)Unit->ConfigureFieldDepot();
             }
             if(!Unit)
             {
@@ -627,7 +611,7 @@ int32 UFCFullPortRosterComponent::IssueSideMove(EFCFullPortSide Side,const TArra
     TSet<AFCFullPortUnit*> Requested;
     for(auto* U:Group)if(IsValid(U))Requested.Add(U);
     TArray<AFCFullPortUnit*> Valid;
-    for(AFCFullPortUnit* U:Units)if(IsValid(U)&&!IsSeatedFigure(U)&&U->GetSide()==Side&&Requested.Contains(U))Valid.Add(U);
+    for(AFCFullPortUnit* U:Units)if(IsValid(U)&&!IsSeatedFigure(U)&&U->GetSide()==Side&&Requested.Contains(U)&&!U->IsFieldDepot())Valid.Add(U);
     const bool SharedShilna=Game&&Game->UsesShilnaSourceCover();
     const auto Slot=[&](int32 Index){return FCFullPortOrder::Target(static_cast<size_t>(Index),static_cast<size_t>(Valid.Num()),
         ToPoint(Target),MoveArea,ToPattern(Formation),SharedShilna?FCShilnaDrivingRecovery::Spacing():SlotSpacing);};
@@ -663,7 +647,7 @@ int32 UFCFullPortRosterComponent::IssueSideMove(EFCFullPortSide Side,const TArra
         const bool Ground=FCShilnaWater::IsGroundMovementCard(Valid[I]->GetBoardCardId());
         const auto* Form=SharedShilna&&Ground&&Valid.Num()>1?&Center:nullptr;
         if(Valid[I]->IssueMove(ToVector(Dest),bMarch?FCFullPortOrder::Pace::March:FCFullPortOrder::Pace::Move,bAppend,MoveArea,Form,FreeSlot)){
-            const auto& Q=Valid[I]->GetMoveQueue();if(Ground&&Q.Count)Claimed.push_back(Q.Items[Q.Count-1].Pos);
+            const auto& Q=Valid[I]->GetMoveQueue();if(Ground&&Q.Count)Claimed.push_back(Q.Destination().Pos);
             HomePending.Remove(Valid[I]->GetUnitId());HomeDoors.Remove(Valid[I]->GetUnitId());SoloSeats.Cancel(static_cast<unsigned>(Side),static_cast<unsigned>(Valid[I]->GetUnitId())); ++Accepted;}
     }
     return Accepted;
@@ -697,6 +681,17 @@ void UFCFullPortRosterComponent::SelectAllPlayerUnits()
     RefreshSelection();
 }
 void UFCFullPortRosterComponent::ClearSelection(){Selected.Reset();RefreshSelection();}
+void UFCFullPortRosterComponent::FilterSelection(int32 Key,int32 Lowest,bool bSubtract,bool bWeakest)
+{
+    const auto Current=GetSelectedUnits();
+    TSet<int32> Kept;
+    for(auto* Unit:Current)
+        if(FCWing::Keep(Unit->GetUnitId(),Unit->GetBoardCardId(),Unit->IsFieldDepot(),Key,Lowest,bSubtract,bWeakest))
+            Kept.Add(Unit->GetUnitId());
+    if(Kept.IsEmpty()&&!bSubtract)return;
+    Selected=MoveTemp(Kept);
+    RefreshSelection();
+}
 void UFCFullPortRosterComponent::HaltSelection(){for(auto* U:GetSelectedUnits()){HomePending.Remove(U->GetUnitId());HomeDoors.Remove(U->GetUnitId());SoloSeats.Cancel(0,static_cast<unsigned>(U->GetUnitId())); U->CancelBoardCombatFocus(false); U->Halt();}}
 void UFCFullPortRosterComponent::StoreControlGroup(int32 Slot)
 {
@@ -834,7 +829,46 @@ EFCFullPortInput UFCFullPortRosterComponent::HandleLocalInput(APlayerController*
         const bool bModifiedMove=Movement.FastMarch||Movement.Append;
         if(!bAttackClick&&(bModifiedMove||!TryBoardAtCursor(PC,Mouse))){
             const bool Housed=!bModifiedMove&&bShilnaHomesActive&&OrderHome(PickHome(PC,Mouse,true));
-            if(!Housed&&CursorToGround(PC,Mouse,P))IssueSelectedMove(P,Movement.FastMarch,Movement.Append);
+            if(!Housed&&CursorToGround(PC,Mouse,P)){
+                const auto OldNotice=HomeMessageUntil;
+                const int32 Accepted=IssueSelectedMove(P,Movement.FastMarch,Movement.Append);
+                // Only the human RMB path emits a receipt. Preserve a garrison message
+                // generated by this very click, and never expose hidden obstacles.
+                if(bShilnaHomesActive&&bSoloKeyEvents&&OldNotice==HomeMessageUntil){
+                    const auto Chosen=GetSelectedUnits();
+                    const int32 N=Chosen.Num();
+                    bool Full=Movement.Append,GroundOnly=true;
+                    for(const auto* Unit:Chosen){
+                        Full=Full&&Unit->GetMoveQueue().Commands()>=FCFullPortOrder::Queue::Capacity;
+                        GroundOnly=GroundOnly&&FCShilnaWater::IsGroundMovementCard(Unit->GetBoardCardId());
+                    }
+                    const auto* Env=FCBoardEnvironment::ForWorld(GetWorld());
+                    const FCAuthoredMap::Scoped Scope(Env?Env->Board:FCAuthoredMap::Active());
+                    const bool Wet=Env&&GroundOnly&&Accepted==0&&FCFullPortOrder::Fits(ToPoint(P),MoveArea)&&!FCShilnaWater::OnDryLand(ToPoint(P));
+                    using Receipt=FCPlayerRoutePreview::Receipt;
+                    const auto State=FCPlayerRoutePreview::Feedback(N,Accepted,Movement.Append,Full,Wet);
+                    FString Notice;
+                    switch(State){
+                    case Receipt::Water: Notice=FCHomeText(TEXT("На воде остановиться нельзя"),TEXT("Ground units cannot stop on water"));break;
+                    case Receipt::Full: Notice=FCHomeText(TEXT("В очереди уже 8 приказов"),TEXT("Order queue full (8/8)"));break;
+                    case Receipt::Rejected: Notice=FCHomeText(TEXT("Приказ не принят. Выберите другую точку"),TEXT("Order rejected. Choose another point"));break;
+                    case Receipt::Partial:
+                        Notice=FString::Printf(TEXT("%s %d / %d"),FCHomeText(TEXT("Приказ приняли"),TEXT("Orders accepted")),Accepted,N);break;
+                    case Receipt::Queued:
+                        if(N==1)Notice=FString::Printf(TEXT("%s %d / 8"),FCHomeText(TEXT("В очереди"),TEXT("Orders in queue")),int32(Chosen[0]->GetMoveQueue().Commands()));
+                        else Notice=FString::Printf(TEXT("%s %d / %d"),FCHomeText(TEXT("Приказ приняли"),TEXT("Orders accepted")),Accepted,N);
+                        break;
+                    case Receipt::Accepted:
+                        if(HomeMessageUntil>GetWorld()->GetTimeSeconds())Notice=FCHomeText(TEXT("Приказ принят"),TEXT("Order accepted"));
+                        break;
+                    default: break;
+                    }
+                    if(!Notice.IsEmpty()){
+                        HomeNotice(Notice);
+                        HomeMessageUntil=GetWorld()->GetTimeSeconds()+(Accepted==N?1.2:2.2);
+                    }
+                }
+            }
         }
     }
     if(bSoloKeyEvents)
@@ -907,9 +941,11 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
             const auto Ground=Unit->GetActorLocation();
             bool bHavePrevious=PC->ProjectWorldLocationToScreen(FVector(Ground.X,Ground.Y,PlaneZ+3.+Unit->GetShilnaGroundVisualOffset()),Previous,false);
             const auto& Queue=Unit->GetMoveQueue();
-            FCPlayerRoutePreview::Visit(Queue,[&](std::size_t I,bool bConnect,bool bShowDestination,bool bFirstDestination)
+            const bool Numbered=Group.Num()==1&&Queue.Commands()>1;
+            TArray<FVector2D,TInlineAllocator<8>> NumberLocations;
+            FCPlayerRoutePreview::Trace(Queue,std::size_t(Group.Num()),[&](const FCFullPortOrder::Waypoint& Waypoint,std::size_t I,bool bConnect,std::size_t Number)
             {
-                const auto& Waypoint=Queue.Items[I];
+                const bool bShowDestination=Number!=0,bFirstDestination=Number==1;
                 FVector2D Next=FVector2D::ZeroVector;
                 double WaypointFloorZ=PlaneZ;
                 if(Overview&&Overview->IsShilnaScaled())Overview->SampleShilnaTerrain(Waypoint.Pos.X,Waypoint.Pos.Y,WaypointFloorZ);
@@ -929,6 +965,13 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
                     HUD->DrawLine(Next.X,Next.Y-R,Next.X+R,Next.Y,Line,1.f);
                     HUD->DrawLine(Next.X+R,Next.Y,Next.X,Next.Y+R,Line,1.f);
                     HUD->DrawLine(Next.X,Next.Y+R,Next.X-R,Next.Y,Line,1.f);
+                    if(Numbered&&Next.X<W-25.&&Next.Y>11.&&Next.Y<H-11.&&
+                       !NumberLocations.ContainsByPredicate([&](const FVector2D& Loc){return (Next-Loc).SizeSquared()<=24.*24.;})){
+                        const auto Digit=FString::FromInt(int32(Number));
+                        HUD->DrawRect(FLinearColor(.02f,.06f,.06f,.92f),Next.X+6.f,Next.Y-8.f,14.f,16.f);
+                        HUD->DrawText(Digit,FLinearColor::White,Next.X+10.f,Next.Y-7.f,nullptr,.85f);
+                        NumberLocations.Add(Next);
+                    }
                 }
                 if(bVisible)Previous=Next;
                 bHavePrevious=bVisible;
@@ -936,6 +979,8 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
         }
     TArray<FCOverviewMap::Rect,TInlineAllocator<20>> LabelRects;
     int32 LabelsDrawn=0;
+    if(bSolo&&(Group.Num()||Overview->ReadyAircraftTotal())&&W>=800&&H>=480)
+        LabelRects.Add({12.,double(H)-145.,double(W)-210.,83.});
     if(bSolo)
     {
         const auto* Pawn=Cast<AFCOverviewPawn>(PC->GetPawn());
@@ -998,7 +1043,7 @@ void UFCFullPortRosterComponent::DrawOrdersHUD(AHUD* HUD) const
             continue;
         }
         if(LabelsDrawn>=8)continue;
-        FString Caption=U->GetBoardCardId()!=INDEX_NONE?Overview->GetSoloShopCardLabel(U->GetBoardCardId()):RoleName(U->GetRole());
+        FString Caption=U->IsFieldDepot()?TEXT("FOB • Снабжение"):U->GetBoardCardId()!=INDEX_NONE?Overview->GetSoloShopCardLabel(U->GetBoardCardId()):RoleName(U->GetRole());
         if(Caption.Len()>30)Caption=Caption.Left(29)+TEXT("\u2026");
         constexpr float Scale=.80f;
         float TW=0.f,TH=0.f;

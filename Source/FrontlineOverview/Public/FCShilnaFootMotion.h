@@ -1,11 +1,11 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
-// A cosmetic presentation clock for split infantry on the miniature Shilna board.
+// A cosmetic presentation clock for split infantry on each board.
 // It does not own position, orders, collisions, speed, weapon logic, or the simulation clock.
 namespace FCShilnaFootMotion {
 constexpr double Tau=6.2831853071795864769, MaxHz=1.75;
-struct Foot { double MinX=0.,MaxX=0.,SoleZ=0.; };   // Source mesh centimetres
+struct Foot { double Rear=0.,Front=0.,SoleZ=0.; };   // Source mesh centimetres
 struct Rig {
     double HipZ=0.,Height=0.,WorldHeight=0.;
     Foot Left,Right;
@@ -35,22 +35,24 @@ inline Pose Sample(const Clock& C,const Rig& R,double Seconds,double Motion,int 
     const double W=std::clamp(Motion,0.,1.);
     const double P=C.Phase+double(Figure)*2.399963229728653; // independent squad feet
     const double S=std::sin(P),Co=std::cos(P);
-    const double Amp=(.32+.105*std::clamp(C.RateHz/MaxHz,0.,1.))*W;
+    const double Run=std::clamp((C.RateHz-.72)/(MaxHz-.72),0.,1.);
+    const double Amp=(.29+.17*Run)*W;
     Pose Out;
     auto Side=[&](const Foot& F,double Sign){
-        const double A=S*Sign*Amp,Sn=std::sin(A),Cs=std::cos(A);
+        // More even speed across the planted half-step, eased toe-off on the return.
+        const double A=std::asin(.82*S)/.961411018*Sign*Amp,Sn=std::sin(A),Cs=std::cos(A);
         const double Advance=std::max(0.,Co*Sign);
-        const double Clearance=.065*std::max(0.,R.HipZ-F.SoleZ)*W*Advance*Advance;
+        const double Clearance=(.05+.049*Run)*std::max(0.,R.HipZ-F.SoleZ)*W*Advance*Advance;
         // Rotate about the authored hip and subtract the rotated support envelope.
         // The stance sole keeps its rest height; only the passing foot receives lift.
-        const double Lowest=(Sn>=0.?F.MinX:F.MaxX)*Sn+(F.SoleZ-R.HipZ)*(Cs-1.);
+        const double Lowest=(Sn>=0.?F.Rear:F.Front)*Sn+(F.SoleZ-R.HipZ)*(Cs-1.);
         return LegPose{A,Clearance-Lowest};
     };
     Out.Left=Side(R.Left,-1.);Out.Right=Side(R.Right,1.);
     const double Breath=std::sin(Seconds*2.08+Figure*1.31)*(1.-W);
-    Out.Z=R.Height*(.012*W*S*S+.0018*Breath);
-    Out.Pitch=-.043*W+.002*Breath;
-    Out.Roll=.022*W*S;
+    Out.Z=R.Height*((.009+.009*Run)*W*S*S+.003*Breath);
+    Out.Pitch=-(.021+.046*Run)*W+.005*Breath-.011*std::sin(2.*P)*W;
+    Out.Roll=.028*W*S+.004*std::cos(Seconds*1.21+Figure)*(1.-W);
     return Out;
 }
 }

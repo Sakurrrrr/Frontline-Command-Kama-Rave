@@ -1,6 +1,7 @@
 #pragma once
 #include "FCShilnaLanHudLayout.h"
 #include "FCSoloShopView.h"
+#include "FCFieldOrders.h"
 #include "FCShilnaAtlasUnreal.h"
 #include "FCShilnaHomeZone.h"
 #include "FCInfantryTransportCatalog.h"
@@ -33,6 +34,7 @@ inline int GroupOf(const FFCLanPiece& P,int Fallback){return FCLanAsset::GroupOf
 inline UStaticMesh* Mesh(const FFCLanPiece& P,int Fallback){return FCLanAsset::Mesh(GroupOf(P,Fallback),P.Kind);}
 inline TArray<int> Cards(const FFCLanView& V,int Category=-1){
     TArray<int> Out;
+    if(Category==8){for(uint8 K:V.DeckCards)if(FCFieldOrders::Plane(K)&&V.FlightStock.IsValidIndex(K)&&V.FlightStock[K])Out.AddUnique(int(K));return Out;}
     for(uint8 K:V.DeckCards)if(FCMenu::Known(K)&&FCCombatCatalog::StableCardId(V.Group,K)>=0&&V.Price.IsValidIndex(K)&&V.Price[K]>0&&(Category<0||FCSoloShop::Category(K)==Category))Out.AddUnique(int(K));
     if(Category<0&&V.Price.IsValidIndex(48)&&V.Price[48]>0)Out.AddUnique(48);
     return Out;

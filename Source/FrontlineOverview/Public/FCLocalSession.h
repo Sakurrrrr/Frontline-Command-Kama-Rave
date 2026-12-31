@@ -59,6 +59,7 @@ public:
     void CloseSoloShop(bool bRestoreInput=true);
     bool WantsSoloFps() const { return bShowSoloFps; }
     bool ReadSoloShopCamera(FCReserveCamera::Frame& Out);
+    TSharedPtr<struct FFCWingHUD> WingHUD;
     bool AllowsSoloBoardCamera() const { return !Overlay.IsValid()&&!ShopOverlay.IsValid()&&!bFinished; }
     bool WantsReducedSoloArt() const { return bSoloDetailLow; }
     int32 GetPreferredShopTab() const { return PreferredShopTab; }

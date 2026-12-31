@@ -292,6 +292,7 @@ void AFCLanController::ServerCommand_Implementation(int32 Op,const TArray<int32>
     if(Ids.Num()>int(FCLanProtocol::MaxUnitOrderIds)||(Op==SetDeck&&Ids.Num()>int(FCLanProtocol::MaxDeckCards))){Reply(false);return;}
     if(Op==Rematch){Reply(G.voteRematch(S));return;}
     if(G.result)return;
+    if(Op==LaunchPlane){Reply(Ids.IsEmpty()&&G.launch(S,TargetId));return;}
     if(Op==Buy){
         if(Ids.Num()>2){Reply(false);return;}
         Reply(G.spawn(S,TargetId,Ids.Num()>0?Ids[0]:-1,Ids.Num()>1?Ids[1]:-1));return;
@@ -375,7 +376,7 @@ void AFCLanController::ServerCommand_Implementation(int32 Op,const TArray<int32>
         auto P=Slot(SlotForUnit.IsEmpty()?I:SlotForUnit[I]);
         const auto* Form=Moving&&Ground&&Ids.Num()>1?&CenterPoint:nullptr;
         const bool Ok=G.issue(S,Ids[I],Op,TargetId,P,bAppend,-1,Form,FreeSlot);
-        if(Ok&&Moving&&Ground&&U->path.Count)Claimed.push_back(U->path.Items[U->path.Count-1].Pos);
+        if(Ok&&Moving&&Ground&&U->path.Count)Claimed.push_back(U->path.Destination().Pos);
         Accepted|=Ok;
     }
     if(Moving)Reply(Accepted);
@@ -413,8 +414,10 @@ void AFCLanMode::Tick(float DeltaSeconds){
         V.DeckCards.Reset();for(int Local:Selection.Items)if(FCMenu::Known(Local)&&FCLanProtocol::Identity(Selection.Group,Local,FCCombatCatalog::StableCardId(Selection.Group,Local)))V.DeckCards.Add(uint8(Local));
         V.Amber=int32(Score.amberScore);V.Teal=int32(Score.tealScore);V.Remaining=G.running?int32(Score.remaining):G.options.Minutes*60;
         V.Credits=G.wallets[S].BalanceMilli(G.WalletSide)/FCSoloTreasury::Scale;
+        V.FlightStock.SetNumZeroed(ShilnaLan::LocalCapacity);
         V.CarrierStock.SetNumZeroed(ShilnaLan::LocalCapacity);V.Stock.SetNumZeroed(ShilnaLan::LocalCapacity);V.Price.SetNumZeroed(ShilnaLan::LocalCapacity);V.Zones.Reset();V.Pieces.Reset();
         for(int Local=0;Local<ShilnaLan::LocalCapacity;++Local){
+            V.FlightStock[Local]=uint8(G.hangars[S].Count(Local));
             const auto A=G.availability(S,Local);V.CarrierStock[Local]=FCInfantryTransportCatalog::IsPairedCarrierLocal(Local)?uint8(A.Stock):0;V.Stock[Local]=G.listed(S,Local)?uint8(A.Stock):0;V.Price[Local]=G.listed(S,Local)?A.Price:0;
         }
         for(int I=0;I<ShilnaLan::Area::MapCount();++I)V.Zones.Add(uint8(G.zones[I]));
@@ -435,14 +438,23 @@ void AFCLanMode::Tick(float DeltaSeconds){
             }
             if(U.seat<0||U.seat>=ShilnaLan::SeatCount||!FCLanProtocol::Identity(G.selections[U.seat].Group,U.type,U.cardId)||!G.visible(S,U))continue;
             auto& P=V.Pieces.AddDefaulted_GetRef();
-            P.Id=U.id;P.Seat=uint8(U.seat);P.Kind=uint8(U.type);P.Group=uint8(G.selections[U.seat].Group);P.Home=int16(U.house);P.CardId=U.cardId;P.Health=int16(U.hp.DisplayHP());
+            P.bDepot=U.depot;P.Id=U.id;P.Seat=uint8(U.seat);P.Kind=uint8(U.type);P.Group=uint8(G.selections[U.seat].Group);P.Home=int16(U.house);P.CardId=U.cardId;P.Health=int16(U.hp.DisplayHP());
             P.X=float(U.pos.X);P.Y=float(U.pos.Y);P.Yaw=int16(U.yaw);P.Carrier=int16(U.riderOf);
             P.Flags=uint8((U.flash?1:0)|(U.house>=0?2:0));
+            if(U.flash){
+                const auto* Endpoint=G.find(U.flashTarget);
+                // An enemy repair may involve an unseen friendly of theirs. Never send that bearing.
+                const bool Show=Endpoint&&Endpoint->active()&&
+                    (ShilnaLan::Game::team(S)==ShilnaLan::Game::team(Endpoint->seat)||
+                     (ShilnaLan::Game::team(S)==ShilnaLan::Game::team(U.seat)&&G.visible(S,*Endpoint)));
+                const double Angle=Show?std::atan2(Endpoint->pos.Y-U.pos.Y,Endpoint->pos.X-U.pos.X):0.;
+                P.MotionCue=FCUnitMotion::Encode(U.flashSerial,U.flashService,Show,Angle);
+            }
             if(S==U.seat){
                 P.Flags|=uint8((U.hold?4:0)|(U.disabled<<3));
                 if(U.path.Count&&(U.recovery.Exhausted()||U.recovery.Waiting()||U.trafficWaiting))P.Flags|=128;
                 if(U.path.Count){
-                    auto D=U.path.Items[U.path.Count-1].Pos;
+                    auto D=U.path.Destination().Pos;
                     P.DestX=float(D.X);P.DestY=float(D.Y);P.Flags|=64;
                 }
             }

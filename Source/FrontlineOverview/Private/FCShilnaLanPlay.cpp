@@ -1,4 +1,8 @@
 #include "FCShilnaLan.h"
+#include "FCReserveArt.h"
+#include "FCWingHUD.h"
+#include "FCMeadow.h"
+#include "FCFullPortUnits.h"
 #include "FCMatchHudPresentation.h"
 #include "FCMatchMoveInput.h"
 #include "FCBoardEnvironmentWorld.h"
@@ -107,7 +111,7 @@ void AFCLanController::UpdateWreckScenery(){
         const auto* C=FCCombatCatalog::Find(FCCombatCatalog::StableCardId(D.Group,D.Kind));
         if(!C||!FCVehicleWreckArt::Eligible(D.Group,D.Kind))continue;
         // Ground vehicles' native models face +Y; preserve the same correction as their live rig.
-        double Yaw=double(D.Yaw)-(C->bAir?0.:90.);
+        double Yaw=double(D.Yaw)-90.;
         // Never place a crashed aircraft on a roof, tree canopy or at its former flying altitude.
         const FVector Floor=LANFloor(*this,D.X,D.Y);
         if(Floor.ContainsNaN())continue;
@@ -121,7 +125,8 @@ void AFCLanController::EndPlay(const EEndPlayReason::Type Reason){
 }
 void AFCLanController::UpdateModels(float Seconds){
     TSet<int32> Alive;
-    TMap<int32,bool> NextFlash;
+    auto* Trails=GetWorld()->GetSubsystem<UFCShilnaCombatPresentationSubsystem>();
+    TMap<int32,FCUnitMotion::Observation> NextFlash;
     for(auto& P:BoardView.Pieces){
         const auto* Meta=FCLanUI::PieceCard(P);
         if(P.Carrier||!Meta)continue;
@@ -129,14 +134,25 @@ void AFCLanController::UpdateModels(float Seconds){
         auto& Ref=Models.FindOrAdd(P.Id);
         Ref=FCLanReplicaArt::Update(*this,Ref.Get(),P.Id,P.Group,P.Kind,FVector2D(P.X,P.Y),double(P.Yaw),
             Meta->bAir,BoardView.Running,Seconds,[this](double X,double Y){return LANFloor(*this,X,Y);});
+        if(P.bDepot&&Ref.IsValid())if(auto* DepotUnit=Cast<AFCFullPortUnit>(Ref->GetOwner()))DepotUnit->ConfigureFieldDepot();
         if(BoardView.Running&&Ref.IsValid()){
-            const bool Flash=(P.Flags&1)!=0;
-            const bool* Before=LanVisualFlash.Find(P.Id);
-            // A newly visible or reappearing piece cannot produce a retrospective cue.
-            // No impact location, unknown endpoint, guessed path, or server event is added.
-            if(Flash&&Before&&!*Before){const FVector Anchor=Ref->Bounds.Origin;
-                FCShilnaCombatPresentation::Emit(GetWorld(),Anchor,Anchor,true,false,false,FCShilnaCombatPresentation::EStyle::Light);}
-            NextFlash.Add(P.Id,Flash);
+            const FCUnitMotion::Observation Sample{P.Health,P.MotionCue,(P.Flags&1)!=0};
+            const auto* Before=LanVisualFlash.Find(P.Id);
+            auto* Figure=Cast<AFCFullPortUnit>(Ref->GetOwner());
+            if(Trails&&Figure&&P.Home<0&&!P.bDepot)Trails->TraceVisible(*Figure);
+            if(Figure&&Sample.Trigger(Before)){
+                Figure->PlayUnitAction(Sample.Repair(),Sample.Aimed(),Sample.Aimed()?Sample.Bearing():0.);
+                const auto Socket=Figure->GetCombatPresentationSocket();
+                const FVector Anchor=Socket.IsSet()?Socket.GetValue():Ref->Bounds.Origin;
+                FCShilnaCombatPresentation::Emit(GetWorld(),Anchor,Anchor,true,false,false,
+                    FCShilnaCombatPresentation::ForAction(Meta->Role,Sample.Repair()));
+            }
+            if(Figure&&Sample.Damaged(Before)){
+                Figure->PlayUnitHit();
+                FCShilnaCombatPresentation::Emit(GetWorld(),FVector::ZeroVector,Ref->Bounds.Origin,false,true,true,
+                    FCShilnaCombatPresentation::EStyle::Light);
+            }
+            NextFlash.Add(P.Id,Sample);
         }
     }
     LanVisualFlash=MoveTemp(NextFlash);
@@ -157,6 +173,11 @@ void AFCLanController::PlayerTick(float DeltaTime){
     auto& V=BoardView;
     const auto Active=VerifiedMap();if(!Active)return;
     const FCAuthoredMap::Scoped MapScope(*Active);
+    if(V.Deployment||V.Running||Meadow.IsValid()){
+        if(!Meadow)Meadow=MakeShared<FFCMeadow>();
+        Meadow->Update(*this,Center.X,Center.Y,V.Deployment||V.Running?Zoom:2000.,GetWorld()->GetTimeSeconds(),
+            [this](double X,double Y,double& Z){const auto PointOnMap=LANFloor(*this,X,Y);Z=PointOnMap.Z;return !PointOnMap.ContainsNaN();});
+    }
     if(!LanMapTexture)LanMapTexture=FCShilnaAtlas::MakeTexture(FCAuthoredMap::ForWorld(*Active));
     int32 W,H;GetViewportSize(W,H);
     if(!W||!H)return;
@@ -166,7 +187,7 @@ void AFCLanController::PlayerTick(float DeltaTime){
     bool Click=Cursor&&Press(EKeys::LeftMouseButton);
     auto Button=[&](int X,int Y,int Width){return Click&&Mouse.X>=X&&Mouse.X<X+Width&&Mouse.Y>=Y&&Mouse.Y<Y+36;};
     if(V.Round!=LanSeenRound){
-        LanSeenRound=V.Round;LanVisualFlash.Reset();LanPlateHit.Reset();Centered=false;Selected.Reset();for(auto& G:Squads)G.Reset();
+        LanSeenRound=V.Round;WingHUD.Reset();LanVisualFlash.Reset();LanPlateHit.Reset();Centered=false;Selected.Reset();for(auto& G:Squads)G.Reset();
         for(auto& Pair:Models)if(auto* M=Pair.Value.Get())FCLanReplicaArt::Remove(M);Models.Reset();
         bLanOrbitHeld=false;bLanShop=bLanHelp=Dragging=bLanMapDrag=ConfirmExit=false;LanPickedEntrance=LanPickedCard=LanPickedCarrier=LanShopCategory=INDEX_NONE;LanShopPage=0;
     }
@@ -240,23 +261,33 @@ void AFCLanController::PlayerTick(float DeltaTime){
         return Orbit;
     };
     if(bLanShop){
+        if(!bAtlasTried){ReserveAtlas=FCReserveArt::Load();bAtlasTried=true;}
         StepBoardCamera(Cursor&&!In(ShopRect));
         const auto Shelf=Cards(V,LanShopCategory);const int PgCount=FMath::Max(1,FMath::DivideAndRoundUp(Shelf.Num(),PerPage));
         LanShopPage=FMath::Clamp(LanShopPage,0,PgCount-1);
         if(Click){
+            if(In(FCShilnaLanHudLayout::Airfield(ShopRect))){
+                LanShopCategory=8;LanShopPage=0;LanPickedCard=LanPickedCarrier=INDEX_NONE;return;
+            }
             for(int I=0;I<9;++I)if(In(FCShilnaLanHudLayout::Category(ShopRect,I))){LanShopCategory=I-1;LanShopPage=0;LanPickedCard=INDEX_NONE;LanPickedCarrier=INDEX_NONE;return;}
             if(In(Page(ShopRect,false)))LanShopPage=FMath::Max(0,LanShopPage-1);
             else if(In(Page(ShopRect,true)))LanShopPage=FMath::Min(PgCount-1,LanShopPage+1);
             else if(In(Entry(ShopRect))&&!V.Deployment){auto A=Entries(V);A.Insert(INDEX_NONE,0);LanPickedEntrance=Cycle(A,LanPickedEntrance);}
             else if(In(Carrier(ShopRect)))LanPickedCarrier=Cycle(Carriers(V,LanPickedCard),LanPickedCarrier);
             else if(In(FCShilnaLanHudLayout::Buy(ShopRect))){
+                if(LanShopCategory==8){
+                    if(!V.Running)Notice(*this,TEXT("Вылет доступен после начала боя."));
+                    else if(!Shelf.Contains(LanPickedCard))Notice(*this,TEXT("Выберите готовый самолёт."));
+                    else ServerCommand(ShilnaLan::LaunchPlane,{},LanPickedCard,FVector2D::ZeroVector,false);
+                    return;
+                }
                 if(LanPickedCard<0)Notice(*this,TEXT("Сначала выберите карточку."));
                 else if(!Stock(V,LanPickedCard))Notice(*this,TEXT("Запас исчерпан."));
                 else if(V.Credits<Price(V,LanPickedCard))Notice(*this,TEXT("Недостаточно очков."));
                 else if(FCInfantryTransportCatalog::IsRiderLocal(LanPickedCard)&&!Carriers(V,LanPickedCard).Contains(LanPickedCarrier))Notice(*this,TEXT("Транспорт закончился. Выберите доступную машину."));
-                else if(!V.Deployment&&!Entries(V).Num())Notice(*this,TEXT("Для вызова нужен свой въезд."));
+                else if(!FCFieldOrders::Plane(LanPickedCard)&&!V.Deployment&&!Entries(V).Num())Notice(*this,TEXT("Для вызова нужен свой въезд."));
                 else{
-                    if(!V.Deployment&&LanPickedEntrance!=INDEX_NONE&&!OpenEntry(V,LanPickedEntrance)){Notice(*this,TEXT("Выбранный въезд потерян. Выберите другой."));return;}
+                    if(!FCFieldOrders::Plane(LanPickedCard)&&!V.Deployment&&LanPickedEntrance!=INDEX_NONE&&!OpenEntry(V,LanPickedEntrance)){Notice(*this,TEXT("Выбранный въезд потерян. Выберите другой."));return;}
                     ServerCommand(ShilnaLan::Buy,{LanPickedCarrier,LanPickedEntrance},LanPickedCard,FVector2D::ZeroVector,false);
                     Notice(*this,TEXT("Запрос передан серверу."));
                 }
@@ -270,11 +301,25 @@ void AFCLanController::PlayerTick(float DeltaTime){
         return;
     }
     if(bLanHelp)return;
+    if(WingHUD&&Cursor&&!bLanMapDrag&&(Click||Press(EKeys::RightMouseButton))){
+        const auto Picked=WingHUD->Strip.Pick(W,H,Mouse.X,Mouse.Y,Click,V.Running);
+        if(Picked.What==FCWing::Action::Launch&&V.Running&&V.FlightStock.IsValidIndex(Picked.Key)&&V.FlightStock[Picked.Key]){
+            ServerCommand(ShilnaLan::LaunchPlane,{},Picked.Key,FVector2D::ZeroVector,false);
+            Notice(*this,TEXT("Вылет запрошен"));
+        }
+        if(Picked.What==FCWing::Action::Filter){
+            TArray<int32> Kept;
+            for(const auto& U:V.Pieces)if(U.Seat==V.Seat&&!U.Carrier&&Selected.Contains(U.Id)&&
+                FCWing::Keep(U.Id,U.Kind,U.bDepot,Picked.Key,Picked.Low,Shift,Ctrl))Kept.Add(U.Id);
+            if(!Kept.IsEmpty()||(Shift&&!Ctrl))Selected=MoveTemp(Kept);
+        }
+        if(Picked.What!=FCWing::Action::None){Dragging=false;return;}
+    }
     const FKey QuickKeys[]={EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five,EKeys::Six};
     if(!Ctrl&&!Shift&&!Alt)for(int Q=0;Q<6;++Q)if(Press(QuickKeys[Q])&&V.DeckCards.IsValidIndex(Q)){
         const int K=V.DeckCards[Q];
         if(!Stock(V,K)||V.Credits<Price(V,K))Notice(*this,TEXT("Карточка недоступна: проверьте очки и запас."));
-        else if(V.Running&&(!Entries(V).Num()||(LanPickedEntrance>=0&&!OpenEntry(V,LanPickedEntrance))))Notice(*this,TEXT("Нет выбранного доступного въезда."));
+        else if(!FCFieldOrders::Plane(K)&&V.Running&&(!Entries(V).Num()||(LanPickedEntrance>=0&&!OpenEntry(V,LanPickedEntrance))))Notice(*this,TEXT("Нет выбранного доступного въезда."));
         else ServerCommand(ShilnaLan::Buy,{FCInfantryTransportCatalog::DefaultCarrierLocal(K),LanPickedEntrance},K,FVector2D::ZeroVector,false);
         return;
     }
@@ -531,6 +576,8 @@ void AFCLanHUD::DrawHUD(){
     TArray<R,TInlineAllocator<64>> Used;Used.Add({0.,0.,double(W),40.});Used.Add({0.,H-53.,double(W),53.});
     for(const R Box:{Mini,FCOverviewMap::CameraButton(Mini,true),FCOverviewMap::CameraButton(Mini,false)})if(Box.w>0.)Used.Add(Box);
     if(PC->bLanShop)Used.Add(FCShilnaLanHudLayout::Shop(W,H));
+    if(!PC->bLanShop&&!PC->bLanHelp&&(PC->Selected.Num()||V.FlightStock.ContainsByPredicate([](uint8 N){return N!=0;}))&&W>=800&&H>=480)
+        Used.Add({12.,double(H)-145.,double(W)-210.,83.});
     if(PC->bLanHelp)Used.Add({8.,48.,FMath::Min(double(W)-16.,560.),246.});
     if(V.Running&&PC->Selected.Num())for(int I=0;I<4;++I)Used.Add(Command(W,I));
     if(!V.Deployment)for(int I=0;I<Areas::MapCount();++I){const auto& Area=Areas::MapAreas()[I];FVector2D Pos;if(MarkerProjection.Project({Area.Center.X,Area.Center.Y,bAtnyaMarkers?FCAtnyaMarkerGround::Centers[I].Z+36.:0.},Pos))Used.Add({Pos.X-90.,Pos.Y-13.,180.,22.});}
@@ -560,7 +607,7 @@ void AFCLanHUD::DrawHUD(){
         if(!Box)continue;
         const auto X=Box->x,Top=Box->y;const auto& Color=Candidate.Color;
         DrawLine(Candidate.Pixel.X,Candidate.Pixel.Y,FMath::Clamp(Candidate.Pixel.X,X,X+Box->w),FMath::Clamp(Candidate.Pixel.Y,Top,Top+Box->h),Color,.7f);
-        Fill(*Box,Ink);Text(Short(CardName(P.CardId),15)+(P.Flags&2?TEXT(" ▪"):TEXT("")),X+3,Top+1,Color,.9f);
+        Fill(*Box,Ink);Text(Short(P.bDepot?FString(TEXT("FOB • Снабжение")):P.Kind==48?FString(TEXT("КШМ")):CardName(P.CardId),15)+(P.Flags&2?TEXT(" ▪"):TEXT("")),X+3,Top+1,Color,.9f);
         Text(FString::Printf(TEXT("%d / %d HP"),int(P.Health),int(Meta->MaxHP)),X+4,Top+15,White,.78f);
         if(Delayed)Text(TEXT("Задержка"),X+4,Top+27,Red,.78f);
         DrawRect(Color,X,Top+Box->h-3.,Box->w*FCShilnaUnitPlates::HealthFraction(P.Health,int(Meta->MaxHP)),3);
@@ -583,11 +630,23 @@ void AFCLanHUD::DrawHUD(){
     FCMatchHudPresentation::DrawHeader(*this,W,{static_cast<FCMatch::World>(V.MapId),!!V.Deployment,!!V.Destruction,V.Remaining,V.Amber,V.Teal,V.Credits});
     const auto* First=FirstSelected(*PC);
     const FString Hint=V.Deployment?TEXT("Ctrl + ЛКМ: поставить в своей зоне"):
-        First?FString::Printf(TEXT("%s    %d/%d HP   •   Выбрано: %d"),*CardName(First->CardId),int(First->Health),int(FCCombatCatalog::Find(First->CardId)?FCCombatCatalog::Find(First->CardId)->MaxHP:0),PC->Selected.Num()):
+        First?FString::Printf(TEXT("%s    %d/%d HP   •   Выбрано: %d"),First->bDepot?TEXT("FOB • Снабжение"):*CardName(First->CardId),int(First->Health),int(FCCombatCatalog::Find(First->CardId)?FCCombatCatalog::Find(First->CardId)->MaxHP:0),PC->Selected.Num()):
         FCMatchHudPresentation::MoveHelp();
     const bool Go=V.Deployment&&V.Seat==V.HostSeat&&ShilnaLan::CanLaunch(V.Connected,V.Ready);
     const FString Action=!V.Deployment?TEXT(""):Go?TEXT("Начать бой [Enter]"):(V.Ready&(1<<V.Seat))?TEXT("Снять готовность"):TEXT("Готов [Enter]");
     FCMatchHudPresentation::DrawRail(*this,W,H,PC->bLanShop,PC->bLanHelp,true,Hint,Action,Go);
+    if((V.Running||V.Deployment)&&!PC->bLanShop&&!PC->bLanHelp){
+        if(!PC->WingHUD)PC->WingHUD=MakeShared<FFCWingHUD>();
+        FCWing::Summary StripData;
+        for(int K=0;K<V.FlightStock.Num();++K)StripData.Stock(K,V.FlightStock[K]);
+        if(!PC->Selected.IsEmpty())for(const auto& U:V.Pieces)
+            if(U.Seat==V.Seat&&!U.Carrier&&PC->Selected.Contains(U.Id)){
+                const auto* Info=FCLanUI::PieceCard(U);
+                StripData.Unit(U.Id,U.Kind,U.bDepot,U.Health,Info?int(Info->MaxHP):0);
+            }
+        PC->WingHUD->Draw(*this,W,H,V.Group,V.Running,PC->Mouse.X,PC->Mouse.Y,PC->GetWorld()->GetTimeSeconds(),StripData,
+            [&](int K)->FString{return K==48?FString(TEXT("КШМ")):CardName(FCCombatCatalog::StableCardId(V.Group,K));});
+    }
     if(V.Running&&First&&!PC->bLanShop&&!PC->bLanHelp){
         const bool CanUnload=V.Pieces.ContainsByPredicate([&](const FFCLanPiece& U){return PC->Selected.Contains(U.Id)&&(U.Home>=0||FCInfantryTransportCatalog::IsCarrierLocal(U.Kind));});
         Chip(Command(W,0),TEXT("Стоп [X]"));Chip(Command(W,1),First->Flags&4?TEXT("Огонь: выкл [J]"):TEXT("Огонь: вкл [J]"),(First->Flags&4)==0);
@@ -603,24 +662,44 @@ void AFCLanHUD::DrawHUD(){
     if(PC->bLanShop&&(V.Running||V.Deployment)){
         const auto Rct=FCShilnaLanHudLayout::Shop(W,H);Fill(Rct,Ink);const auto Shelf=Cards(V,PC->LanShopCategory);
         const int Pg=FMath::Max(1,FMath::DivideAndRoundUp(Shelf.Num(),PerPage));
-        Label({Rct.x+4,Rct.y+4,Rct.w-98.,27.},FString::Printf(TEXT("ПОДКРЕПЛЕНИЯ  /  %s  •  %d из %d"),*FCRustRosterLabels::Name(V.Group).ToString(),PC->LanShopPage+1,Pg),Gold);
+        Label({Rct.x+4,Rct.y+4,Rct.w-260.,27.},FString::Printf(TEXT("ПОДКРЕПЛЕНИЯ  /  %s  •  %d из %d"),*FCRustRosterLabels::Name(V.Group).ToString(),PC->LanShopPage+1,Pg),Gold);
+        const bool AirMenu=PC->LanShopCategory==8;
+        int32 ReadyCount=0;for(uint8 StockValue:V.FlightStock)ReadyCount+=StockValue;
+        Chip(FCShilnaLanHudLayout::Airfield(Rct),FString::Printf(TEXT("АЭРОДРОМ  •  %d"),ReadyCount),AirMenu);
         Chip(Page(Rct,false),TEXT("<"),false,PC->LanShopPage>0);Chip(Page(Rct,true),TEXT(">"),false,PC->LanShopPage+1<Pg);
         const TCHAR* Cats[]={TEXT("Все"),TEXT("РЗВ"),TEXT("ПЕХ"),TEXT("ТНК"),TEXT("ПДР"),TEXT("РЕМ"),TEXT("ТРН"),TEXT("ВРТ"),TEXT("СМЛ")};
         for(int I=0;I<9;++I)Chip(FCShilnaLanHudLayout::Category(Rct,I),Cats[I],PC->LanShopCategory==I-1,Cards(V,I-1).Num()>0);
-        if(!Shelf.Num())Label({Rct.x+10,Rct.y+74,Rct.w-20,34.},TEXT("В выбранной колоде нет карт этой категории."),White);
+        if(!Shelf.Num())Label({Rct.x+10,Rct.y+74,Rct.w-20,34.},AirMenu?TEXT("Нет готовых самолётов. Для покупки откройте СМЛ."):TEXT("В выбранной колоде нет карт этой категории."),White);
         for(int I=0;I<PerPage;++I){
             if(!Shelf.IsValidIndex(PC->LanShopPage*PerPage+I))break;const int K=Shelf[PC->LanShopPage*PerPage+I];const auto T=FCShilnaLanHudLayout::Card(Rct,I);
             const int Cost=Price(V,K),Count=Stock(V,K);const bool Sel=PC->LanPickedCard==K;
             Fill(T,Sel?FLinearColor(.20f,.30f,.19f):FLinearColor(.060f,.094f,.098f));DrawRect(Sel?Gold:Blue,T.x,T.y,3,T.h);
-            Label({T.x+2,T.y+1,T.w-4,T.h*.53},CardName(FCCombatCatalog::StableCardId(V.Group,K)),Count?White:Blue);
-            Label({T.x+2,T.y+T.h*.49,T.w-4,T.h*.51},FString::Printf(TEXT("#%d  •  %d очк.  •  В запасе: %d"),FCCombatCatalog::StableCardId(V.Group,K),Cost,Count),V.Credits>=Cost&&Count?Green:FLinearColor(.63f,.66f,.65f),.88f);
+            const int32 Cell=FCWorkshopFacts::ThumbnailTile(V.Group,K);
+            double Pad=6.;
+            if(Cell>=0&&PC->ReserveAtlas){
+                const auto UV=FCReserveArt::Region(Cell);const double Size=(T.h-4.)*1.75;
+                DrawTexture(PC->ReserveAtlas.Get(),T.x+5,T.y+2,Size,T.h-4.,UV.Min.X,UV.Min.Y,UV.Max.X-UV.Min.X,UV.Max.Y-UV.Min.Y,FLinearColor::White,BLEND_Opaque);
+                Pad+=Size;
+            }
+            Label({T.x+Pad,T.y+1,T.w-Pad-3,T.h*.53},CardName(FCCombatCatalog::StableCardId(V.Group,K)),Count||AirMenu?White:Blue);
+            const int32 PlaneStock=V.FlightStock.IsValidIndex(K)?V.FlightStock[K]:0;
+            const auto CostLine=AirMenu?FString::Printf(TEXT("На аэродроме ×%d"),PlaneStock):FString::Printf(TEXT("%d очк.  •  Запас ×%d"),Cost,Count);
+            Label({T.x+Pad,T.y+T.h*.49,T.w-Pad-3,T.h*.51},CostLine,(AirMenu||(V.Credits>=Cost&&Count))?Green:FLinearColor(.63f,.66f,.65f),.88f);
         }
         const int K=PC->LanPickedCard,Car=PC->LanPickedCarrier,EntryId=PC->LanPickedEntrance;const auto Available=Entries(V);
         const int Effective=EntryId==INDEX_NONE?(Available.Num()?Available[0]:INDEX_NONE):(OpenEntry(V,EntryId)?EntryId:INDEX_NONE);
+        if(AirMenu){
+            Label({Rct.x+8.,Rct.y+Rct.h-101.,Rct.w-16.,47.},V.Running?TEXT("Укажите самолёт. Запуск уже оплачен."):TEXT("Вылет будет доступен после начала боя."),White);
+            Chip(FCShilnaLanHudLayout::Buy(Rct),TEXT("ВЫЛЕТ"),true,V.Running&&Shelf.Contains(K));
+        }else if(FCFieldOrders::Plane(K)){
+            Label({Rct.x+8.,Rct.y+Rct.h-101.,Rct.w-16.,47.},TEXT("После покупки самолёт ждёт команды на аэродроме."),White);
+            Chip(FCShilnaLanHudLayout::Buy(Rct),FString::Printf(TEXT("На аэродром  •  %d очк."),Price(V,K)),true,Stock(V,K)>0&&V.Credits>=Price(V,K));
+        }else{
         Chip(Entry(Rct),V.Deployment?TEXT("Расстановка  •  своя зона"):Effective>=0?FString::Printf(TEXT("Въезд: %s%s   ›"),EntryId==INDEX_NONE?TEXT("авто • "):TEXT(""),Areas::MapAreas()[Effective].Name):EntryId>=0?TEXT("Выбранный въезд потерян. Выберите другой   ›"):TEXT("Свой контролируемый въезд отсутствует"),false,V.Deployment||Available.Num()>0);
         const bool Rider=FCInfantryTransportCatalog::IsRiderLocal(K), ValidCarrier=!Rider||Carriers(V,K).Contains(Car);
         Chip(Carrier(Rct),Rider?(ValidCarrier?FString::Printf(TEXT("Транспорт: %s   ›"),*CardName(FCCombatCatalog::StableCardId(V.Group,Car))):TEXT("Транспорт закончился. Выбрать другой   ›")):TEXT("Транспорт: не требуется"),false,Rider);
         Chip(FCShilnaLanHudLayout::Buy(Rct),K<0?TEXT("Выберите карточку"):FString::Printf(TEXT("Вызвать: %s   •   %d очк."),*CardName(FCCombatCatalog::StableCardId(V.Group,K)),Price(V,K)),true,K>=0&&ValidCarrier&&Stock(V,K)>0&&V.Credits>=Price(V,K)&&(V.Deployment||Effective>=0));
+        }
     }
-    if(PC->LanNoticeUntil>PC->GetWorld()->GetTimeSeconds()){R Msg{8.,double(H)-86.,FMath::Min(double(W)-16.,650.),25.};Fill(Msg,Ink);Label(Msg,PC->LanNotice,Gold);}
+    if(PC->LanNoticeUntil>PC->GetWorld()->GetTimeSeconds()){R Msg{8.,double(H)-(!PC->bLanShop&&!PC->bLanHelp&&PC->WingHUD&&(PC->WingHUD->Strip.Data.Units||PC->WingHUD->Strip.Data.Aircraft)?204.:86.),FMath::Min(double(W)-16.,650.),25.};Fill(Msg,Ink);Label(Msg,PC->LanNotice,Gold);}
 }

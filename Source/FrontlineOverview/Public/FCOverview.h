@@ -7,6 +7,7 @@
 #include "FCFullPortSkirmishAI.h"
 #include "FCMatchRuntimeDeck.h"
 #include "FCSoloShopView.h"
+#include "FCFieldOrders.h"
 #include "FCSoloSpeed.h"
 #include "FCOverview.generated.h"
 class USpringArmComponent;
@@ -24,6 +25,7 @@ UCLASS()
 class FRONTLINEOVERVIEW_API AFCOverviewPawn : public APawn {
     GENERATED_BODY()
 public:
+    TSharedPtr<struct FFCMeadow> Meadow;
     AFCOverviewPawn();
     virtual void Tick(float DeltaSeconds) override;
     virtual void BeginPlay() override;
@@ -93,6 +95,10 @@ public:
     bool IsSoloDeploymentPhase() const;
     bool AllowsSoloBoardOrders() const;
     bool DeploySelectedReserve();
+    int32 ReserveGroup() const { return ParityConfig.IsSet()?ParityConfig->DeckGroup:INDEX_NONE; }
+    int32 ReadyAircraft(int32 Id) const { return SoloAirfield.Count(Id); }
+    int32 ReadyAircraftTotal() const { return SoloAirfield.Total(); }
+    bool LaunchAircraft(int32 Id);
     bool PurchaseSoloShopCard(int32 Local);
     int32 GetSoloIncludedTransportLocal(int32 Rider) const;
     TArray<int32> GetSoloInfantryTransportChoices(int32 Rider) const;
@@ -165,6 +171,9 @@ private:
     FCShilnaReserve::State GetShilnaReserveStatus(EFCFullPortSide Side,int32 Entry,bool bCheckLive) const;
     TMap<int32,FString> SoloShopLabels;
     FCMenu::Items SoloShopCards;
+    FCFieldOrders::Airfield SoloAirfield;
+    bool bRivalDeployed=false;
+    void BuyRivalOpening();
     friend class FFCSoloShopRuntimeAudit;
     friend class FFCSoloSeatRuntimeAudit;
     friend class FFCSoloMatchFlowAudit;

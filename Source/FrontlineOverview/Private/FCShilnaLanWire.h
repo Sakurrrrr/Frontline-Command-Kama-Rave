@@ -13,7 +13,7 @@ constexpr auto BoardSize=FCOverviewMap::Compact;
 constexpr Order::Bounds Board{{-BoardSize.X,-BoardSize.Y},{BoardSize.X,BoardSize.Y}};
 inline Order::Bounds MapBoard(){return FCAuthoredMap::Bounds();}
 inline FCOverviewMap::Extents MapExtent(){const auto& D=FCAuthoredMap::Desc();return {D.X,D.Y};}
-enum Cmd { Ready,Start,Buy,Move,March,Stop,Focus,Fire,Slot1,Slot2,Slot3,Load,Unload,Enter,AttackMove,Reverse,ExitHome,SwitchTeam,ChooseSeat,SetDeck,Place,Rematch };
+enum Cmd { Ready,Start,Buy,Move,March,Stop,Focus,Fire,Slot1,Slot2,Slot3,Load,Unload,Enter,AttackMove,Reverse,ExitHome,SwitchTeam,ChooseSeat,SetDeck,Place,Rematch,LaunchPlane };
 constexpr int LocalCapacity=FCExpanded::Capacity; // sparse local ids, not a shelf length
 inline Point Base(int seat){
     if(FCAuthoredMap::Active()==FCAuthoredMap::Id::Atnya)return {(seat&1)?11000.:-11000.,0.};

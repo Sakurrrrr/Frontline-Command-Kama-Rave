@@ -55,9 +55,9 @@
         for(auto& u:units)if(u.active()&&FCDeployment::Overlap(p,f.half,u.pos,shape(selections[u.seat].Group,u.type).half))return false;
         return true;
     }
-    bool site(int s,int chosenArea,Point& p,FootShape f)const{
+    bool site(int s,int chosenArea,Point& p,FootShape f,bool air=false)const{
         const FCAuthoredMap::Scoped MapScope(options.Map);
-        if(deployment){
+        if(deployment||air){
             auto z=setupBounds(s); const double span=z.Max.Y-z.Min.Y;
             if(span<=0)return false;
             const auto base=anchors[s&1];
@@ -116,11 +116,23 @@
     }
     bool spawn(int s,int local,int carrier=-1,int area=-1){
         if((!deployment&&!running)||result||!listed(s,local)||!wallets[s].CanBuy(WalletSide,local))return false;
+        if(FCFieldOrders::Plane(local)){
+            if(carrier!=-1||!hangars[s].Order(wallets[s],local))return false;
+            if(deployment)ready&=~(1<<s);
+            return true;
+        }
         const int tr=FCInfantryTransportCatalog::IsRiderLocal(local)?(carrier<0?FCInfantryTransportCatalog::DefaultCarrierLocal(local):carrier):local;
         if(!FCSoloTreasury::RosterCard(tr))return false;
         Point p;if(!site(s,area,p,shape(selections[s].Group,tr)))return false;
         const bool ok=wallets[s].Purchase(WalletSide,local,[&]{return makeUnit(s,local,carrier,p);});
         if(ok&&deployment)ready&=~(1<<s);return ok;
+    }
+    bool launch(int s,int local){
+        if(!running||result||!listed(s,local))return false;
+        return hangars[s].Launch(local,true,[&]{
+            Point p;
+            return site(s,-1,p,shape(selections[s].Group,local),true)&&makeUnit(s,local,-1,p);
+        });
     }
     bool begin(int s){
         const FCAuthoredMap::Scoped MapScope(options.Map);
@@ -132,12 +144,13 @@
                 auto& w=next.wallets[i];auto& sel=next.selections[i];
                 auto& shelf=next.shelves[sel.Group];
                 if(!w.SetUp(options.StartingReserve,shelf,shelf,true))return false;
-                const size_t count=std::min(sel.Items.size(),size_t(FCMenu::StandardOpeningSize));
-                std::vector<int> open(sel.Items.begin(),sel.Items.begin()+count);
-                if(!w.OpeningPlacedOrders(open,open,[&]{
-                    for(int loc:open){const int tr=FCInfantryTransportCatalog::DefaultCarrierLocal(loc);
-                        Point p;if(!next.site(i,-1,p,next.shape(sel.Group,tr<0?loc:tr))||!next.makeUnit(i,loc,-1,p,true))return false;}
-                    Point p;return next.site(i,-1,p,next.shape(sel.Group,48))&&next.makeUnit(i,48,-1,p,true);
+                if(!w.OpeningPlacedOrders({},{},[&]{
+                    for(int loc:{FCFieldOrders::Command,FCFieldOrders::Depot}){
+                        Point p;
+                        if(!next.site(i,-1,p,next.shape(sel.Group,loc))||!next.makeUnit(i,loc,-1,p,true))return false;
+                        next.units.back().depot=loc==FCFieldOrders::Depot;
+                    }
+                    return true;
                 },true))return false;
             }
             *this=std::move(next);return true;

@@ -96,15 +96,19 @@ void AFCFullPortUnit::UpdateSquadPose(double Dt,bool bForce)
         const auto Swing=FieldGait?FCRustCosmeticMotion::StridePose{}:FCRustCosmeticMotion::FootStride(CosmeticTravelMeters,VisualMotion.Weight,Figure);
         const auto& Base=SquadMemberBases[J];
         // Reuse the lead's clock/rig but offset each soldier's phase. Far impostors remain untouched.
-        const FRotator Body(FMath::RadiansToDegrees(FieldGait?Pose.Pitch:P.PitchRadians),0,FMath::RadiansToDegrees(FieldGait?Pose.Roll:P.RollRadians));
+        const FRotator Body(FMath::RadiansToDegrees(FieldGait?Pose.Roll:P.RollRadians),0,-FMath::RadiansToDegrees(FieldGait?Pose.Pitch:P.PitchRadians));
         const FVector Scale(SplitVisualScale);
         const FVector Hip=SplitVisualOffset+FVector(0,0,(FieldGait?ShilnaFootRig.HipZ:100.0*3.18*.26)*SplitVisualScale);
         const auto Leg=[&](double Sign,const FCShilnaFootMotion::LegPose& Foot){
-            const FRotator Rotation(FMath::RadiansToDegrees(FieldGait?Foot.Angle:Swing.AngleRadians*Sign),0,0);
+            const FQuat Rotation(FVector::ForwardVector,FieldGait?Foot.Angle:Swing.AngleRadians*Sign);
             const double Height=SplitVisualScale*(FieldGait?Foot.Z:100.0*FMath::Max(0.0,Swing.LiftFactor*Sign));
             return FTransform(Rotation,Hip+Rotation.RotateVector(SplitVisualOffset-Hip)+FVector(0,0,Height),Scale);
         };
-        Bodies.Add(FTransform(Body,SplitVisualOffset+FVector(0,0,FieldGait?SplitVisualScale*Pose.Z:100.0*P.LiftMeters),Scale)*Base);
+        const auto Upper=UnitMotion.Soldier(Figure,VisualMotion.Weight);
+        const FRotator Brace(FMath::RadiansToDegrees(Upper.Roll),FMath::RadiansToDegrees(Upper.Yaw),-FMath::RadiansToDegrees(Upper.Pitch));
+        const FVector Chest=Hip+(Brace.Quaternion()*Body.Quaternion()).RotateVector(SplitVisualOffset-Hip)+FVector(0.,-MotionSize*Upper.Back,
+            MotionSize*Upper.Lift+(FieldGait?SplitVisualScale*Pose.Z:100.0*P.LiftMeters));
+        Bodies.Add(FTransform(Brace.Quaternion()*Body.Quaternion(),Chest,Scale)*Base);
         Lefts.Add(Leg(-1.0,Pose.Left)*Base); Rights.Add(Leg(1.0,Pose.Right)*Base);
     }
     SquadArtBatches[1]->BatchUpdateInstancesTransforms(0,MakeArrayView(Bodies),false,true,true);
