@@ -1,4 +1,4 @@
-# Frontline Command: Kama Rave 2.4.1
+# Frontline Command: Kama Rave 2.3.1
 
 Изменения относительно публичной версии 2.3. Сборка для Windows x64, Unreal Engine 5.9, конфигурация Development.
 
@@ -24,7 +24,7 @@
 
 ## Установка и проверки
 
-1. [Скачайте ZIP для Windows x64](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/releases/download/v2.4.1/Frontline-Command-Kama-Rave-2.4.1-UE5-Windows.zip).
+1. [Скачайте ZIP для Windows x64](https://github.com/Sakurrrrr/Frontline-Command-Kama-Rave/releases/download/v2.3.1/Frontline-Command-Kama-Rave-2.3.1-UE5-Windows.zip).
 2. Распакуйте архив целиком в отдельную папку. Запустите `Windows/FrontlineCommandUE.exe` из распакованной копии, а не из ZIP.
 3. Для LAN поставьте эту же сборку всем участникам. В сетевом протоколе 8 добавлен сигнал анимации; клиент протокола 7 с ним несовместим.
 
